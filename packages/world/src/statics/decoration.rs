@@ -23,6 +23,7 @@ fn block(block_entry: &(String, u8, [i32; 3], u32)) -> gearbox_gbx::map::Block {
         waypoint: None,
         free: None,
         skin: None,
+        color: Default::default(),
     }
 }
 

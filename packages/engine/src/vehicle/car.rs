@@ -7,10 +7,52 @@ pub enum Car {
     Snow,
     Rally,
     Desert,
+    Canyon,
+    Valley,
+    Lagoon,
+    Traffic,
+    ClassicStadium,
+    Bay,
+    Coast,
+    Island,
+    ClassicSnow,
+    ClassicRally,
+    ClassicDesert,
 }
 
 impl Car {
+    /// The cars that come with the game.
     pub const ALL: [Car; 4] = [Car::Sport, Car::Snow, Car::Rally, Car::Desert];
+
+    /// The cars of earlier games, which players add with the Black Market files.
+    pub const CLASSIC: [Car; 11] = [
+        Car::Canyon,
+        Car::Valley,
+        Car::Lagoon,
+        Car::Traffic,
+        Car::ClassicStadium,
+        Car::Bay,
+        Car::Coast,
+        Car::Island,
+        Car::ClassicSnow,
+        Car::ClassicRally,
+        Car::ClassicDesert,
+    ];
+
+    /// The car of the 2020 game that took this one's place.
+    pub fn modern(self) -> Car {
+        match self {
+            Car::ClassicSnow => Car::Snow,
+            Car::ClassicRally => Car::Rally,
+            Car::ClassicDesert => Car::Desert,
+            car if car.is_classic() => Car::Sport,
+            car => car,
+        }
+    }
+
+    pub fn is_classic(self) -> bool {
+        Car::CLASSIC.contains(&self)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -18,11 +60,22 @@ impl Car {
             Car::Snow => "CarSnow",
             Car::Rally => "CarRally",
             Car::Desert => "CarDesert",
+            Car::Canyon => "CanyonCar",
+            Car::Valley => "ValleyCar",
+            Car::Lagoon => "LagoonCar",
+            Car::Traffic => "TrafficCar",
+            Car::ClassicStadium => "StadiumCar",
+            Car::Bay => "BayCar",
+            Car::Coast => "CoastCar",
+            Car::Island => "IslandCar",
+            Car::ClassicSnow => "SnowCar",
+            Car::ClassicRally => "RallyCar",
+            Car::ClassicDesert => "DesertCar",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Car> {
-        Car::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(name))
+        Car::ALL.into_iter().chain(Car::CLASSIC).find(|c| c.name().eq_ignore_ascii_case(name))
     }
 }
 
@@ -64,7 +117,7 @@ mod tests {
 
     #[test]
     fn reset_selects_the_starting_model_even_on_non_sport_maps() {
-        for car in Car::ALL {
+        for car in Car::ALL.into_iter().chain(Car::CLASSIC) {
             assert_eq!(Car::from_name(car.name()), Some(car));
             assert_eq!(ModelChoice::Start.car(car), car);
         }

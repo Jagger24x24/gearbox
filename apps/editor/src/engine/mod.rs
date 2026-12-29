@@ -1,3 +1,3 @@
 pub mod display;
-pub mod frame;
+pub use gearbox_render::frame;
 pub mod session;

@@ -1,8 +1,8 @@
 use super::{
-    ForceCtx,
+    ForceCtx, ForceGeometry,
     common::{KMH, TINY},
 };
-use crate::Vec3;
+use crate::{Vec3, vehicle::Vehicle};
 
 const THRUST_FLOOR: f32 = 1.5;
 const THRUST_EASE_START: f32 = 90.0;
@@ -14,6 +14,7 @@ pub struct SurfaceResponse {
     pub speed_limit: f32,
     pub thrust: f32,
     pub brake: f32,
+    pub coast_drag: f32,
     pub grip: f32,
     pub rolling: f32,
     pub sliding: f32,
@@ -34,6 +35,8 @@ pub struct SurfaceFactors {
     pub thrust: f32,
     pub grip: f32,
     pub alignment: f32,
+    /// Thrust kept while the tyres are dirty.
+    pub dirty_thrust: f32,
 }
 
 pub fn surface_factors(ctx: &ForceCtx<'_>) -> SurfaceFactors {
@@ -58,21 +61,36 @@ pub fn surface_factors(ctx: &ForceCtx<'_>) -> SurfaceFactors {
         result.thrust += material.thrust_by_speed.eval(speed);
         result.grip += material.grip_by_immersion.eval(vehicle.immersion);
         result.alignment += material.thrust_by_alignment.eval(alignment);
+        result.dirty_thrust += material.dirty_thrust_by_wheels.eval(vehicle.most_dirty_wheels as f32);
         count += 1;
     }
     if count == 0 {
-        return SurfaceFactors { steering: 1.0, thrust: 1.0, grip: 1.0, alignment: 0.0 };
+        return SurfaceFactors { steering: 1.0, thrust: 1.0, grip: 1.0, alignment: 0.0, dirty_thrust: 1.0 };
     }
     result.steering /= count as f32;
     result.thrust /= count as f32;
     result.grip /= count as f32;
     result.alignment /= count as f32;
+    result.dirty_thrust /= count as f32;
     result
+}
+
+/// How much longer than usual the tyres stay dirty on the surfaces now under the wheels.
+pub fn dirty_delay_ms(vehicle: &Vehicle, geometry: &ForceGeometry) -> u32 {
+    let mut sum = 0;
+    let mut count = 0;
+    for wheel in vehicle.wheels.iter().filter(|wheel| wheel.contact != 0) {
+        let delay = &geometry.material(wheel.material).dirty_delay_by_wheels;
+        sum += delay.eval(vehicle.most_dirty_wheels as f32) as u32;
+        count += 1;
+    }
+    if count == 0 { 0 } else { crate::numeric::lroundf(sum as f32 / count as f32) as u32 }
 }
 
 pub fn scale_surface(response: &mut SurfaceResponse, scale: f32) {
     response.speed_limit *= scale;
     response.brake *= scale;
+    response.coast_drag *= scale;
     response.grip *= scale;
     response.rolling *= scale;
     response.thrust *= scale;
@@ -113,6 +131,7 @@ pub fn average_surfaces(ctx: &mut ForceCtx<'_>) -> (SurfaceResponse, SurfaceFact
         response.speed_limit += material.speed_limit_scale;
         response.thrust += material.thrust_scale;
         response.brake += material.brake_scale;
+        response.coast_drag += material.coast_drag_scale;
         response.grip += material.grip_scale;
         response.rolling += material.rolling_response;
         response.sliding += material.sliding_response;
@@ -139,6 +158,8 @@ pub fn average_surfaces(ctx: &mut ForceCtx<'_>) -> (SurfaceResponse, SurfaceFact
             response.gripping = 0;
         }
         normal = world_contact_normal(normal, ctx.body.state().rot.to_array());
+    } else {
+        response.coast_drag = 1.0;
     }
     ease_surface_thrust(&mut response, ctx.vehicle.vel);
     (response, surface_factors(ctx), normal, class, count != 0)

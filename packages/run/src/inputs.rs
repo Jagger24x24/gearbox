@@ -1,3 +1,4 @@
+use gearbox_platform::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -30,7 +31,7 @@ impl Run {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
@@ -74,7 +75,7 @@ impl Run {
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, self.to_text()).with_context(|| format!("writing {}", path.display()))
+        fs::write(path, self.to_text()).with_context(|| format!("writing {}", path.display()))
     }
 
     pub fn end_ms(&self) -> i32 {

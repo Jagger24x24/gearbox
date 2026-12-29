@@ -4,6 +4,9 @@ use crate::surface::Surf;
 use anyhow::{Context, ensure};
 use placement::{Iso, VariantOffset};
 
+/// The class of a block that a player made.
+const CUSTOM_BLOCK: u32 = 0x2e025000;
+
 pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualCache) -> Result<Scene> {
     let begin = cache.diagnostics.len();
     let embedded: HashMap<_, _> =
@@ -28,23 +31,37 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
             }
         }
     }
+    cache.downloads = crate::install::downloaded_pictures(cache.packs.dir(), &map.outside_files);
     let collection = map.decoration_collection.as_deref().or(map.collection.as_deref());
     let env = crate::packs::environment(collection)
         .ok_or_else(|| anyhow::anyhow!("visual environment {collection:?}"))?;
+    cache.enter_region(env);
+    cache.set_palette(map.palette);
     let decoration = map.decoration.as_deref().and_then(|name| assets.decoration(name, env));
     let cell = [32., 8., decoration.and_then(|d| d.level0).map_or(-64., |v| -(v as f32) * 8.)];
     let mut scene = Scene::default();
     let mut checked = std::collections::HashSet::new();
+    let is_terrain = |b: &gearbox_gbx::map::Block| {
+        assets
+            .block_in(&b.name, env)
+            .block()
+            .is_some_and(|info| matches!(info.class_id, 0x0304f000 | 0x03050000 | 0x0314c000))
+    };
+    // Blocks on the ground bring their own, and replace the terrain in their cells.
     let mut ground = std::collections::HashSet::new();
+    let mut built = std::collections::HashSet::new();
     for b in &map.blocks {
         if b.free.is_some() || !b.is_ground() {
             continue;
         }
-        if let Ok(Some((_, v, _, _))) = selection(assets, b, env) {
+        let archetype = archetype(cache, b).unwrap_or_else(|_| b.clone());
+        if let Ok(Some((_, v, _, _))) = selection(assets, &archetype, env) {
             let size = size(&v.units);
-            for &u in &v.units {
-                ground.insert(unit(b.coord, u, b.dir, size));
+            let cells = v.units.iter().map(|&u| unit(b.coord, u, b.dir, size));
+            if !b.is_ghost() && !is_terrain(b) {
+                built.extend(cells.clone());
             }
+            ground.extend(cells);
         }
     }
     let mut material_grid = HashMap::<[i32; 3], Vec<&gearbox_gbx::map::Block>>::new();
@@ -61,16 +78,11 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
             }
         }
     }
-    for (b, baked) in map.blocks.iter().map(|b| (b, false)).chain(map.baked_blocks.iter().map(|b| (b, true)))
-    {
-        if baked
-            && b.free.is_none()
-            && ground.contains(&b.coord)
-            && assets
-                .block_in(&b.name, env)
-                .block()
-                .is_some_and(|b| matches!(b.class_id, 0x0304f000 | 0x03050000 | 0x0314c000))
-        {
+    let blocks = map.blocks.iter().map(|b| (b, false)).chain(map.baked_blocks.iter().map(|b| (b, true)));
+    let first_object = map.lightmap.as_ref().map_or(0, |light| light.first_object);
+    for (number, (b, baked)) in (first_object..).zip(blocks) {
+        let covers = if baked { &ground } else { &built };
+        if b.free.is_none() && covers.contains(&b.coord) && is_terrain(b) {
             continue;
         }
         scene.placements += 1;
@@ -80,10 +92,14 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
                 let bytes = cache.read(path)?;
                 let layout = crate::nodes::layout(&bytes)?;
                 let ctx = crate::prefab::Ctx { buf: &bytes, layout: &layout, path };
+                if let Some(own) = crate::custom_block::own_block(&ctx) {
+                    cache.report("custom-block-model", &own, "the item's own block isn't drawn");
+                    return Ok(());
+                }
                 let n = layout
                     .nodes
                     .iter()
-                    .find(|n| n.class_id == 0x2e025000)
+                    .find(|n| n.class_id == CUSTOM_BLOCK)
                     .context("custom block archive absent")?;
                 let custom = crate::custom_block::read(&ctx, n.start)?;
                 if crate::catalog::names_custom_block(&custom.archetype)
@@ -140,6 +156,11 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
             let overrides = cache.overrides(&parts, &mods, assets)?;
             let start = scene.instances.len();
             append(&mut scene, cache, &b.name, &parts, iso, &overrides, 1.);
+            number_patches(&mut scene.instances[start..], number);
+            scene.instances[start..].iter_mut().for_each(|instance| instance.color = b.color);
+            if let Some(skin) = &b.skin {
+                cache.show_skin(skin, &mut scene.instances[start..]);
+            }
             if checked.insert((b.name.clone(), b.flags & 0x0fe01000, b.variant, b.sub_variant))
                 && let (Some(visual), Ok(collision)) = (
                     instance_bounds(cache, &scene.instances[start..]),
@@ -178,7 +199,8 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
             Err(e) => cache.report("block", &format!("{} {:?}", b.name, b.coord), format!("{e:#}")),
         }
     }
-    for it in &map.items {
+    let first_item = first_object + (map.blocks.len() + map.baked_blocks.len()) as u32;
+    for (number, it) in (first_item..).zip(&map.items) {
         scene.placements += 1;
         let result = (|| -> Result<_> {
             let name = it.model.as_deref().context("item model absent")?;
@@ -201,7 +223,13 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
                 .map(|p| vec![(p.clone(), None, false)])
                 .unwrap_or_default();
             let overrides = cache.overrides(&parts, &mods, assets)?;
+            let start = scene.instances.len();
             append(&mut scene, cache, name, &parts, iso, &overrides, it.scale);
+            number_patches(&mut scene.instances[start..], number);
+            scene.instances[start..].iter_mut().for_each(|instance| instance.color = it.color);
+            if let Some(picture) = &it.skin {
+                cache.show_picture(picture, None, &mut scene.instances[start..]);
+            }
             Ok(())
         })();
         match result {
@@ -215,7 +243,7 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
         match cache.read(path).and_then(|b| gearbox_gbx::Map::parse(&b)) {
             Ok(deco) => {
                 let map_size = d.map_size.context("decoration without map dimensions")?;
-                for b in &deco.blocks {
+                for (number, b) in (0..).zip(&deco.blocks) {
                     let result = (|| -> Result<_> {
                         let (_, v, m, offset) =
                             selection(assets, b, env)?.context("decoration block has no model")?;
@@ -239,6 +267,7 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
                             size(&v.units),
                             offset,
                         );
+                        let start = scene.instances.len();
                         append(
                             &mut scene,
                             cache,
@@ -248,6 +277,11 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
                             &BTreeMap::new(),
                             1.,
                         );
+                        if number < first_object {
+                            number_patches(&mut scene.instances[start..], number);
+                        } else {
+                            scene.instances[start..].iter_mut().for_each(|instance| instance.patch = None);
+                        }
                         Ok(())
                     })();
                     if let Err(e) = result {
@@ -258,8 +292,70 @@ pub fn visual_scene(map: &gearbox_gbx::Map, assets: &Assets, cache: &mut VisualC
             Err(e) => cache.report("decoration", path, format!("{e:#}")),
         }
     }
+    if env != "Stadium"
+        && let Some(map_size) = decoration.and_then(|d| d.map_size)
+        && let Err(e) = surround_with_sea(cache, &mut scene, env, map_size)
+    {
+        cache.report("sea", env, format!("{e:#}"));
+    }
     scene.diagnostics = cache.diagnostics[begin..].to_vec();
     Ok(scene)
+}
+
+/// How far the sea goes on around the map, in metres.
+const SEA_AROUND: f32 = 96_523.9;
+
+/// The game puts the same flat sea around every map of a region, up to the horizon.
+fn surround_with_sea(
+    cache: &mut VisualCache,
+    scene: &mut Scene,
+    env: &str,
+    map_size: [i32; 3],
+) -> Result<()> {
+    let water = crate::water::terrain(&cache.packs, env)?;
+    let ground = if env == "BlueBay" { "WarpSand" } else { "WarpGround" };
+    let edges = [map_size[0], map_size[2]].map(|cells| cells as f32 * 32.);
+    // The sea lies in the cells right below the height of zero.
+    for (name, height) in [("Water", water.surface - 8.), (ground, water.bottom - 8.)] {
+        let material = cache.material(&format!("{env}\\Media\\Material\\{name}.Material.Gbx"))?;
+        cache.meshes.push(flat_ring(name, edges, height, material));
+        scene.instances.push(Instance {
+            name: "sea".into(),
+            mesh_id: cache.meshes.len() - 1,
+            transform: [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.],
+            material_overrides: BTreeMap::new(),
+            dynamic: false,
+            color: Default::default(),
+            light: None,
+            tint: None,
+            patch: None,
+        });
+    }
+    Ok(())
+}
+
+/// A flat square with a hole from the origin to `edges`.
+fn flat_ring(name: &str, edges: [f32; 2], height: f32, material: MaterialId) -> Mesh {
+    let [across, along] = edges.map(|edge| [-SEA_AROUND, 0., edge, edge + SEA_AROUND]);
+    let positions: Vec<_> = along.iter().flat_map(|&z| across.map(|x| [x, height, z])).collect();
+    let is_hole = |row: u32, column: u32| row == 1 && column == 1;
+    let indices: Vec<u32> = (0..3)
+        .flat_map(|row| (0..3).map(move |column| (row, column)))
+        .filter(|&(row, column)| !is_hole(row, column))
+        .flat_map(|(row, column)| {
+            let corner = row * 4 + column;
+            [corner, corner + 4, corner + 1, corner + 1, corner + 4, corner + 5]
+        })
+        .collect();
+    Mesh {
+        name: name.into(),
+        normals: vec![[0., 1., 0.]; positions.len()],
+        uvs: vec![positions.iter().map(|&[x, _, z]| [x / 32., z / 32.]).collect()],
+        positions,
+        submeshes: vec![Submesh { first_index: 0, index_count: indices.len() as u32, material, lod_mask: 1 }],
+        indices,
+        ..Default::default()
+    }
 }
 fn unit(coord: [i32; 3], u: [i32; 3], dir: u8, size: [u32; 3]) -> [i32; 3] {
     let [x, y, z] = u;
@@ -274,6 +370,18 @@ fn unit(coord: [i32; 3], u: [i32; 3], dir: u8, size: [u32; 3]) -> [i32; 3] {
 }
 fn size(units: &[[i32; 3]]) -> [u32; 3] {
     std::array::from_fn(|k| units.iter().map(|u| (u[k] as u32).wrapping_add(1)).fold(1, u32::max))
+}
+/// The block itself, or the one of the game that it is a player's version of.
+fn archetype(cache: &mut VisualCache, b: &gearbox_gbx::map::Block) -> Result<gearbox_gbx::map::Block> {
+    let mut archetype = b.clone();
+    let Some(path) = cache.embedded_models.get(&norm(&b.name)).cloned() else { return Ok(archetype) };
+    let bytes = cache.read(&path)?;
+    let layout = crate::nodes::layout(&bytes)?;
+    let ctx = crate::prefab::Ctx { buf: &bytes, layout: &layout, path: &path };
+    let node =
+        layout.nodes.iter().find(|n| n.class_id == CUSTOM_BLOCK).context("custom block archive absent")?;
+    archetype.name = crate::custom_block::read(&ctx, node.start)?.archetype;
+    Ok(archetype)
 }
 type Selection<'a> =
     (&'a crate::catalog::Block, &'a crate::catalog::Variant, &'a crate::catalog::Mobil, VariantOffset);
@@ -335,14 +443,26 @@ fn append(
         for x in &mut t[..9] {
             *x *= scale * veget_scale;
         }
-        if !cache.meshes[p.mesh].indices.is_empty() {
+        let mesh = &cache.meshes[p.mesh];
+        if !mesh.indices.is_empty() || !mesh.emitters.is_empty() {
             scene.instances.push(Instance {
                 name: name.into(),
                 mesh_id: p.mesh,
                 transform: t,
                 material_overrides: overrides.clone(),
+                dynamic: p.dynamic,
+                color: Default::default(),
+                light: None,
+                tint: None,
+                patch: p.number.map(|number| [0, number]),
             });
         }
+    }
+}
+/// The map's lightmap knows blocks and items by their number.
+fn number_patches(instances: &mut [Instance], object: u32) {
+    for [owner, _] in instances.iter_mut().filter_map(|instance| instance.patch.as_mut()) {
+        *owner = object;
     }
 }
 pub fn instance_bounds(cache: &VisualCache, instances: &[Instance]) -> Option<[[f32; 3]; 2]> {

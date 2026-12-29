@@ -12,17 +12,22 @@ description = "Trackmania 2020 packs: pack reader, block collision models, car t
 
 [dependencies]
 anyhow = "1"
+gearbox-platform = { path = "../platform" }
 gearbox-gbx = { path = "../gbx" }
 gearbox-engine = { path = "../engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }
 lzokay-native = "0.2"
-dirs = "7"
-tempfile = "3"
 
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+glam = "0.34"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tga", "webp"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd = "0.14"
+tempfile = "3"
 
 [lints]
 workspace = true

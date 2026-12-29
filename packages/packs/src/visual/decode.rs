@@ -66,8 +66,11 @@ fn stream(ctx: &Ctx<'_>, start: usize, mesh: &mut Mesh, depth: usize) -> Result<
                 mesh.joint_indices = (0..count).map(|_| Ok(r.u32()?.to_le_bytes())).collect::<Result<_>>()?;
             }
             (3, 1) => {
-                mesh.blend_weights = (0..count).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<_>>()?;
+                let shares = |first: f32, second: f32| [first, second, 1.0 - first - second];
+                mesh.blend_weights =
+                    (0..count).map(|_| Ok(shares(r.f32()?, r.f32()?))).collect::<Result<_>>()?;
             }
+            (3, 2) => mesh.blend_weights = (0..count).map(|_| r.vec3()).collect::<Result<_>>()?,
             (0, 2) => mesh.positions = (0..count).map(|_| r.vec3()).collect::<Result<_>>()?,
             (5 | 6, 2 | 14) | (18..=21, 14) => {
                 let values = (0..count).map(|_| Ok(packed(r.u32()?))).collect::<Result<Vec<_>>>()?;
@@ -97,11 +100,11 @@ fn stream(ctx: &Ctx<'_>, start: usize, mesh: &mut Mesh, depth: usize) -> Result<
     }
     Ok(())
 }
-fn visual(ctx: &Ctx<'_>, start: usize) -> Result<Mesh> {
+pub(super) fn visual(ctx: &Ctx<'_>, start: usize) -> Result<Mesh> {
     let mut mesh = Mesh::default();
     let mut r = cursor(ctx.buf, chunk(ctx, start, 0x0900600f)?)?;
     let version = r.u32()?;
-    ensure!((4..=6).contains(&version), "visual version {version}");
+    ensure!(matches!(version, 2 | 4..=6), "visual version {version}");
     let flags = r.u32()?;
     let uv_count = r.len()?;
     let count = r.len()?;
@@ -252,6 +255,8 @@ impl VisualCache {
             material_names.push(crate::crystal::id(&mut r)?.1);
         }
         let custom = if version >= 29 { r.len()? } else { 0 };
+        // Items that players made have their lamps before their materials.
+        let lamps_from = r.pos();
         let mut materials = Vec::new();
         if custom == 0 {
             ensure!(r.u32()? == 10, "material array version");
@@ -305,9 +310,47 @@ impl VisualCache {
             });
             let mesh_id = self.meshes.len();
             self.meshes.push(mesh);
-            out.push(Part { mesh: mesh_id, chain: Vec::new() });
+            out.push(Part { mesh: mesh_id, chain: Vec::new(), dynamic: false, number: Some(0) });
+        }
+        let meshes: Vec<_> = out.iter().map(|part| part.mesh).collect();
+        self.find_light_uvs(&meshes);
+        let has_numbers =
+            |part: &Part| self.meshes[part.mesh].skin_bones.iter().any(|bone| number(bone).is_some());
+        if out.iter().any(has_numbers) {
+            let names = names(ctx.buf);
+            for part in &out {
+                self.meshes[part.mesh].skin_bones.iter_mut().for_each(|bone| resolve(bone, &names));
+            }
+        }
+        if let (Some(first), Some(end)) = (out.first(), ctx.layout.nodes.iter().find(|n| n.start == start))
+            && let Some(end) = end.end
+        {
+            self.meshes[first.mesh].lamps = self.lamps(ctx, lamps_from, end);
         }
         Ok(out)
+    }
+    /// The last channel of a mesh is where its light is. Decals have none, so the only channel of a mesh
+    /// is for its picture if others of the model have two, except on ground, whose picture needs none.
+    fn find_light_uvs(&mut self, meshes: &[MeshId]) {
+        let channels = meshes.iter().map(|&mesh| self.meshes[mesh].uvs.len()).max().unwrap_or(0);
+        let wanted = channels.min(2);
+        let light = |mesh: &Mesh| {
+            let is_ground = mesh.submeshes.iter().any(|part| self.materials[part.material].is_ground());
+            let uvs = mesh.uvs.last().filter(|_| mesh.uvs.len() >= wanted || is_ground)?;
+            let is_within = |uv: &[f32; 2]| uv.iter().all(|part| (-0.001..=1.001).contains(part));
+            (uvs.len() == mesh.positions.len() && uvs.iter().all(is_within)).then(|| uvs.clone())
+        };
+        let found: Vec<_> =
+            meshes.iter().filter_map(|&mesh| Some((mesh, light(&self.meshes[mesh])?))).collect();
+        // The patch only has the part of the square that is in use.
+        let end = |side: usize| found.iter().flat_map(|(_, uvs)| uvs).map(|uv| uv[side]).fold(0.0, f32::max);
+        let ends = [end(0), end(1)];
+        if ends.contains(&0.0) {
+            return;
+        }
+        for (mesh, uvs) in found {
+            self.meshes[mesh].light_uvs = uvs.iter().map(|[u, v]| [u / ends[0], v / ends[1]]).collect();
+        }
     }
     pub(super) fn mesh_ref(&mut self, ctx: &Ctx<'_>, m: NodeLink<usize>, depth: usize) -> Result<Vec<Part>> {
         match m {
@@ -315,6 +358,23 @@ impl VisualCache {
             NodeLink::External(p) => self.file_parts(&p, 0, depth + 1),
             m => self.solid(ctx, resolve_start(ctx, m)?),
         }
+    }
+    fn static_parts(
+        &mut self,
+        ctx: &Ctx<'_>,
+        object: crate::prefab::StaticObject,
+        depth: usize,
+    ) -> Result<Vec<Part>> {
+        let parts = self.mesh_ref(ctx, object.mesh, depth)?;
+        self.resolve_ground(ctx, &parts, &object.shape);
+        Ok(parts)
+    }
+    fn dynamic_mesh(&mut self, ctx: &Ctx<'_>, m: NodeLink<usize>, depth: usize) -> Result<Vec<Part>> {
+        let mut parts = self.mesh_ref(ctx, m, depth)?;
+        for part in &mut parts {
+            part.dynamic = true;
+        }
+        Ok(parts)
     }
     fn at(
         &mut self,
@@ -330,14 +390,14 @@ impl VisualCache {
             0x09159000 => {
                 let mut r = cursor(ctx.buf, start)?;
                 let so = ctx.static_object(&mut r)?;
-                self.mesh_ref(ctx, so.mesh, depth)
+                self.static_parts(ctx, so, depth)
             }
             0x09144000 => {
                 let mut r = cursor(ctx.buf, start)?;
                 r.u32()?;
                 r.skip(8)?;
                 let m = reference(ctx, &mut r)?;
-                self.mesh_ref(ctx, m, depth)
+                self.dynamic_mesh(ctx, m, depth)
             }
             0x09145000 => {
                 let mut r = cursor(ctx.buf, start)?;
@@ -352,13 +412,13 @@ impl VisualCache {
                             self.at(ctx, n.start, n.class_id, 0, depth + 1)
                         }
                         NodeLink::Inline(crate::prefab::Model::StaticObject(so)) => {
-                            self.mesh_ref(ctx, so.mesh, depth + 1)
+                            self.static_parts(ctx, so, depth + 1)
                         }
                         NodeLink::Inline(crate::prefab::Model::Prefab(p)) => {
                             self.prefab_value(ctx, *p, depth + 1)
                         }
                         NodeLink::Inline(crate::prefab::Model::DynaObject(d)) => {
-                            self.mesh_ref(ctx, d.mesh, depth + 1)
+                            self.dynamic_mesh(ctx, d.mesh, depth + 1)
                         }
                         NodeLink::Inline(crate::prefab::Model::Other(c))
                             if !matches!(c, 0x09051000 | 0x09003000 | 0x2f086000) =>
@@ -375,10 +435,7 @@ impl VisualCache {
                     };
                     match result {
                         Ok(parts) => {
-                            for mut p in parts {
-                                p.chain.insert(0, loc);
-                                out.push(p);
-                            }
+                            add_entity(&mut out, loc, parts);
                         }
                         Err(error) => {
                             self.report("prefab", &format!("{}:{}", ctx.path, e.name), format!("{error:#}"))
@@ -411,7 +468,8 @@ impl VisualCache {
             }
             0x09003000 => self.crystal(ctx, start),
             0x2f086000 => self.tree(ctx),
-            0x0915c000 | 0x09160000 => Ok(Vec::new()),
+            0x0915c000 => Ok(self.effect(ctx, start)),
+            0x09160000 => Ok(Vec::new()),
             0x2f0ca000 => {
                 self.report(
                     "animation",
@@ -426,14 +484,14 @@ impl VisualCache {
     fn prefab_value(&mut self, ctx: &Ctx<'_>, p: crate::prefab::Prefab, depth: usize) -> Result<Vec<Part>> {
         let mut out = Vec::new();
         for e in p.ents {
-            let mut parts = match e.model {
+            let parts = match e.model {
                 NodeLink::External(p) => self.file_parts(&p, 0, depth + 1)?,
                 NodeLink::Inline(crate::prefab::Model::StaticObject(so)) => {
                     self.mesh_ref(ctx, so.mesh, depth + 1)?
                 }
                 NodeLink::Inline(crate::prefab::Model::Prefab(p)) => self.prefab_value(ctx, *p, depth + 1)?,
                 NodeLink::Inline(crate::prefab::Model::DynaObject(d)) => {
-                    self.mesh_ref(ctx, d.mesh, depth + 1)?
+                    self.dynamic_mesh(ctx, d.mesh, depth + 1)?
                 }
                 NodeLink::Earlier(i) => {
                     let n = node(ctx, i)?;
@@ -441,10 +499,7 @@ impl VisualCache {
                 }
                 _ => continue,
             };
-            for p in &mut parts {
-                p.chain.insert(0, crate::assets::Loc { rotation: e.rotation, position: e.position });
-            }
-            out.extend(parts);
+            add_entity(&mut out, crate::assets::Loc { rotation: e.rotation, position: e.position }, parts);
         }
         Ok(out)
     }
@@ -607,7 +662,7 @@ impl VisualCache {
             });
             let id = self.meshes.len();
             self.meshes.push(mesh);
-            parts.push(Part { mesh: id, chain: Vec::new() });
+            parts.push(Part { mesh: id, chain: Vec::new(), dynamic: false, number: Some(0) });
         }
         Ok(parts)
     }
@@ -643,6 +698,7 @@ impl VisualCache {
                     role,
                     texture,
                     bitmap_usage: None,
+                    laid: None,
                 }),
                 None if k == 0 => {
                     self.report("tree-material", path, format!("slot {slot}: no diffuse texture"))
@@ -700,8 +756,57 @@ impl VisualCache {
             mesh.vegetation = Some(params);
             let id = self.meshes.len();
             self.meshes.push(mesh);
-            out.push(Part { mesh: id, chain: Vec::new() });
+            out.push(Part { mesh: id, chain: Vec::new(), dynamic: false, number: None });
         }
         Ok(out)
+    }
+}
+/// The number of a name that is written out elsewhere in the file, counted from one.
+fn number(bone: &str) -> Option<usize> {
+    const NUMBER: u32 = 0x3FFF_FFFF;
+    let raw = u32::from_str_radix(bone.strip_prefix("bone-id-0x")?, 16).ok()?;
+    Some((raw & NUMBER) as usize).filter(|&number| number > 0)
+}
+
+fn resolve(bone: &mut String, names: &[String]) {
+    if let Some(name) = number(bone).and_then(|number| names.get(number - 1)) {
+        bone.clone_from(name);
+    }
+}
+
+/// Every name that is written out in a file, in order. A mesh may use some that only come after it.
+fn names(file: &[u8]) -> Vec<String> {
+    const NEW: [[u8; 4]; 2] = [[0, 0, 0, 0x40], [0, 0, 0, 0x80]];
+    const LONGEST: usize = 64;
+    let name = |rest: &[u8]| -> Option<String> {
+        let length = u32::from_le_bytes(rest.get(4..8)?.try_into().ok()?) as usize;
+        let letters = rest.get(8..8 + length).filter(|_| (1..LONGEST).contains(&length))?;
+        let is_name = letters.iter().all(|&letter| letter == b' ' || letter.is_ascii_graphic());
+        is_name.then(|| String::from_utf8_lossy(letters).into_owned())
+    };
+    let (mut names, mut at) = (Vec::new(), 0);
+    while let Some(marker) = file.get(at..at + 4) {
+        let found = NEW.iter().any(|new| new == marker).then(|| name(&file[at..])).flatten();
+        at += found.as_ref().map_or(1, |name| 8 + name.len());
+        names.extend(found);
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_bones_get_the_names_written_elsewhere_in_the_file() {
+        let written = |name: &str| {
+            [&0x4000_0000_u32.to_le_bytes()[..], &(name.len() as u32).to_le_bytes(), name.as_bytes()].concat()
+        };
+        let file = [vec![7; 5], written("Body"), vec![0; 3], written("FLWheel")].concat();
+        let names = names(&file);
+        assert_eq!(names, ["Body", "FLWheel"]);
+        let mut bones = ["bone-id-0x40000002", "Glass", "bone-id-0x40000009"].map(String::from);
+        bones.iter_mut().for_each(|bone| resolve(bone, &names));
+        assert_eq!(bones, ["FLWheel", "Glass", "bone-id-0x40000009"]);
     }
 }

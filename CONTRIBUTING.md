@@ -72,6 +72,18 @@ GBX_TEST_DATA="$PWD/data" cargo test --release --locked -p gearbox-gbx --test re
 Use `-- --include-ignored` to run the default and local tests together when
 all fixtures are available. Missing required fixtures fail the selected tests.
 
+The player's drive test goes through the menus, loads a map, draws it without a
+window and drives it to the finish. It needs the game and a GPU. The controller
+test needs a connected PlayStation controller:
+
+```sh
+GEARBOX_PICTURES=/some/folder cargo test --release -p gearbox-player -- --ignored
+```
+
+The test of Nadeo's servers asks them with your service account, about fifty times.
+The plugin test drives with the Openplanet plugins that are installed.
+`GEARBOX_PICTURES` keeps frames as PNGs. Set `GEARBOX_MAP` to try another map.
+
 ## Rules
 
 - The engine must stay exact. Don't reorder float operations, change

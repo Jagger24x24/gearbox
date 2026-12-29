@@ -1,6 +1,7 @@
 pub mod buoyancy;
 pub mod drag;
 mod query;
+pub use query::LAYER_MARGIN;
 pub mod surface;
 
 use crate::world_water::Water;

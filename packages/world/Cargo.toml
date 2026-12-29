@@ -13,6 +13,7 @@ description = "Typed map collision, water, gameplay and kinematic body construct
 [dependencies]
 anyhow = "1"
 gearbox-engine = { path = "../engine", features = ["serde"] }
+gearbox-platform = { path = "../platform" }
 gearbox-gbx = { path = "../gbx" }
 gearbox-packs = { path = "../packs" }
 postcard = { version = "1", features = ["use-std"] }

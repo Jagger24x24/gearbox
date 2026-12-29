@@ -192,6 +192,7 @@ pub fn reset_full_state(v: &mut Vehicle) {
     v.roll_stabilization_released = 0;
     v.roll_stabilization_start = 0xffffffff;
     v.adhesion_contact_time = 0xffffffffffffffff;
+    v.classic = Default::default();
     v.adhesion_class = 0;
     v.adhesion_normal_x = 0.0;
     v.adhesion_normal_y = 1.0;
@@ -219,6 +220,9 @@ pub fn reset_full_state(v: &mut Vehicle) {
     v.special_grip_blend = 0.0;
     v.thrust_boost_until = 0;
     v.thrust_boost_elapsed = 0;
+    v.most_dirty_wheels = 0;
+    v.brake_fade_begin = 0xffffffff;
+    v.brake_fade_end = 0xffffffff;
     v.drift_thrust_begin = 0xffffffff;
     v.drift_thrust_scale = 1.0;
     v.drift_release_begin = 0xffffffff;
@@ -480,6 +484,7 @@ pub fn reset_state(v: &mut Vehicle) {
     v.roll_stabilization_released = 0;
     v.roll_stabilization_start = 0xffffffff;
     v.adhesion_contact_time = 0xffffffffffffffff;
+    v.classic = Default::default();
     v.adhesion_class = 0;
     v.adhesion_normal_x = 0.0;
     v.adhesion_normal_y = 1.0;
@@ -507,6 +512,9 @@ pub fn reset_state(v: &mut Vehicle) {
     v.special_grip_blend = 0.0;
     v.thrust_boost_until = 0;
     v.thrust_boost_elapsed = 0;
+    v.most_dirty_wheels = 0;
+    v.brake_fade_begin = 0xffffffff;
+    v.brake_fade_end = 0xffffffff;
     v.drift_thrust_begin = 0xffffffff;
     v.drift_thrust_scale = 1.0;
     v.drift_release_begin = 0xffffffff;

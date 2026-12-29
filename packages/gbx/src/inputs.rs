@@ -125,7 +125,60 @@ impl DecodedInputs {
     }
 }
 
+/// Writes bits from the lowest of each byte.
+#[derive(Default)]
+struct BitWriter {
+    data: Vec<u8>,
+    used: usize,
+}
+
+impl BitWriter {
+    fn num(&mut self, value: u64, bits: u32) {
+        for bit in 0..bits {
+            if self.used.is_multiple_of(8) {
+                self.data.push(0);
+            }
+            let is_set = (value >> bit & 1) as u8;
+            self.data[self.used / 8] |= is_set << (self.used % 8);
+            self.used += 1;
+        }
+    }
+
+    /// Whether a value is the same as before, and the value if it is not.
+    fn changed(&mut self, value: u64, bits: u32, is_same: bool) {
+        self.num(u64::from(is_same), 1);
+        if !is_same {
+            self.num(value, bits);
+        }
+    }
+}
+
 impl PlayerInputs {
+    /// The inputs of a drive from its first tick on, with the ticks that respawn.
+    pub fn encode(start_offset_ms: i32, ticks: &[TickInput], respawns: &[usize]) -> Self {
+        const VERSION: i32 = 12;
+        const DRIVES: u64 = 2;
+        const RESPAWNS: u64 = 1 << 31;
+        let mut bits = BitWriter::default();
+        let (mut last_state, mut last) = (0, TickInput::default());
+        for (tick, &controls) in ticks.iter().enumerate() {
+            let state = if respawns.contains(&tick) { DRIVES | RESPAWNS } else { DRIVES };
+            let is_same = state == last_state;
+            bits.num(u64::from(is_same), 1);
+            if !is_same {
+                bits.changed(state, 34, false);
+            }
+            // The mouse doesn't move.
+            bits.num(1, 1);
+            let packed = u64::from(controls.steer as u8)
+                | u64::from(controls.gas) << 8
+                | u64::from(controls.brake) << 9;
+            bits.changed(packed, 10, controls == last);
+            (last_state, last) = (state, controls);
+        }
+        Self { version: VERSION, start_offset_ms: Some(start_offset_ms), ticks: ticks.len(), data: bits.data }
+    }
+
     pub fn decode(&self) -> Result<DecodedInputs> {
         ensure!(self.version > 8, "input version {} is ShootMania-style and not supported", self.version);
         let start_offset_ms = self.start_offset_ms.unwrap_or(0);
@@ -207,6 +260,22 @@ mod tests {
             assert_eq!(decoded.state_words.last(), Some(&(state_at, 0)));
             assert_eq!(decoded.extra_words.last(), Some(&(extra_at, 0)));
         }
+    }
+
+    #[test]
+    fn encoded_inputs_are_read_as_they_were() {
+        let press = |steer, gas, brake| TickInput { steer, gas, brake };
+        let ticks = [
+            press(0, false, false),
+            press(-127, true, false),
+            press(-127, true, false),
+            press(42, false, true),
+        ];
+        let decoded = PlayerInputs::encode(-1500, &ticks, &[2]).decode().unwrap();
+        assert_eq!(decoded.ticks, ticks);
+        assert_eq!(decoded.start_offset_ms, -1500);
+        let events: Vec<_> = decoded.events.iter().map(|event| (event.tick, event.kind)).collect();
+        assert_eq!(events, [(2, EventKind::Respawn)]);
     }
 
     #[test]

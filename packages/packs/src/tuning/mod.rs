@@ -2,6 +2,7 @@ mod chunks;
 mod defaults;
 mod effects;
 mod handling;
+mod older;
 
 use std::collections::HashMap;
 
@@ -48,6 +49,8 @@ struct Models {
     fluid: FluidTuning,
     water: Option<usize>,
     materials: Option<Vec<Material>>,
+    /// The nodes of its cameras, and of their alternates.
+    cameras: [Vec<u32>; 2],
 }
 
 struct Entry {
@@ -67,6 +70,7 @@ enum Node {
     Tuning,
     Water(usize),
     Materials(Vec<Material>),
+    Curve(Curve),
     Other,
 }
 
@@ -76,6 +80,8 @@ struct Archive<'a> {
     nodes: HashMap<u32, Node>,
     starts: HashMap<u32, usize>,
     ids_started: bool,
+    /// Whether the chunk being read stores its curves the way files did before Trackmania 2020.
+    older_curves: bool,
 }
 
 pub fn decode(buf: &[u8]) -> Result<CarTunings> {
@@ -89,6 +95,7 @@ pub fn decode(buf: &[u8]) -> Result<CarTunings> {
         layout,
         nodes: HashMap::new(),
         ids_started: false,
+        older_curves: false,
     };
     ensure!(archive.reader.u32()? == TUNINGS, "VehicleTunings chunk");
     ensure!(archive.reader.u32()? == 10, "unsupported VehicleTunings version");
@@ -106,8 +113,11 @@ pub fn decode(buf: &[u8]) -> Result<CarTunings> {
         );
         ensure!(archive.reader.u32()? == TUNING, "expected car tuning class");
         let (tuning, fluid) = defaults::constructed();
-        let mut entry =
-            Entry { index, tuning, models: Models { fluid, water: Some(index), materials: None } };
+        let mut entry = Entry {
+            index,
+            tuning,
+            models: Models { fluid, water: Some(index), materials: None, cameras: Default::default() },
+        };
         archive.nodes.insert(node, Node::Tuning);
         archive.chunks(TUNING, &mut entry).with_context(|| format!("car tuning {index}"))?;
         tunings.push(entry.tuning);
@@ -122,8 +132,26 @@ pub fn decode(buf: &[u8]) -> Result<CarTunings> {
     Ok(CarTunings { tunings, active, models })
 }
 
+fn file(car: &str) -> Result<&'static str> {
+    Ok(CARS.iter().find(|entry| entry.0 == car).with_context(|| format!("unknown car {car}"))?.1)
+}
+
+/// The files of the cameras a car names in the tuning it drives with, and of their alternates.
+pub fn camera_files(packs: &PackSet, car: &str) -> Result<[Vec<String>; 2]> {
+    let file = file(car)?;
+    let bytes = packs.read_path(file)?;
+    let tunings = decode(&bytes)?;
+    let head = crate::nodes::layout(&bytes)?.head;
+    let path = |&node: &u32| head.ref_path(file, node).with_context(|| format!("camera {node} of {car}"));
+    let [cameras, alternates] = &tunings.models[tunings.active].cameras;
+    Ok([
+        cameras.iter().map(path).collect::<Result<_>>()?,
+        alternates.iter().map(path).collect::<Result<_>>()?,
+    ])
+}
+
 pub fn load(packs: &PackSet, car: &str) -> Result<CarTunings> {
-    let file = CARS.iter().find(|entry| entry.0 == car).with_context(|| format!("unknown car {car}"))?.1;
+    let file = file(car)?;
     decode(&packs.read_path(file)?).with_context(|| format!("loading car tunings {file}"))
 }
 
@@ -139,11 +167,12 @@ impl Archive<'_> {
                 id & !0xfff == class || id & !0xfff == TUNING_LIST,
                 "unexpected chunk class {id:08x} at {position:x}"
             );
+            self.older_curves = false;
             self.chunk(id, entry).with_context(|| format!("tuning chunk {id:08x} at {position:x}"))?;
         }
     }
 
-    fn node(&mut self, entry: &mut Entry, target: Target) -> Result<()> {
+    fn node(&mut self, entry: &mut Entry, target: Target) -> Result<u32> {
         let index = self.reader.u32()?;
         if index != u32::MAX
             && !self.layout.head.refs.contains(&index)
@@ -169,7 +198,7 @@ impl Archive<'_> {
             }
             Target::Other => {}
         }
-        Ok(())
+        Ok(index)
     }
 
     fn new_node(&mut self, entry: &mut Entry, target: Target) -> Result<Node> {
@@ -193,22 +222,28 @@ impl Archive<'_> {
         }
     }
 
-    fn node_array(&mut self, entry: &mut Entry, versioned: bool) -> Result<()> {
+    /// Read an array of nodes, and return their indices.
+    fn node_array(&mut self, entry: &mut Entry, versioned: bool) -> Result<Vec<u32>> {
         if versioned {
             self.version(10)?;
         }
         let count = self.reader.u32()? as usize;
         ensure!(count < MAX_ELEMENTS, "tuning node array length {count}");
-        for _ in 0..count {
-            self.node(entry, Target::Other)?;
-        }
-        Ok(())
+        (0..count).map(|_| self.node(entry, Target::Other)).collect()
     }
 
     fn version(&mut self, expected: u32) -> Result<()> {
         let version = self.reader.u32()?;
         ensure!(version == expected, "unsupported tuning chunk version {version}");
         Ok(())
+    }
+
+    /// Read a chunk's version, and return whether it is older than the newest one.
+    fn version_since(&mut self, oldest: u32, newest: u32) -> Result<bool> {
+        let version = self.reader.u32()?;
+        ensure!((oldest..=newest).contains(&version), "unsupported tuning chunk version {version}");
+        self.older_curves = version < newest;
+        Ok(self.older_curves)
     }
 
     fn id(&mut self) -> Result<()> {
@@ -231,6 +266,9 @@ impl Archive<'_> {
     }
 
     fn curve(&mut self) -> Result<Curve> {
+        if self.older_curves {
+            return self.older_curve();
+        }
         let (count, flags) = self.curve_header()?;
         ensure!(flags & Curve::SPLINE == 0, "unsupported spline car tuning curve");
         let keys = (0..count)
@@ -241,6 +279,10 @@ impl Archive<'_> {
 
     fn skip_curves(&mut self, n: usize) -> Result<()> {
         for _ in 0..n {
+            if self.older_curves {
+                self.older_curve()?;
+                continue;
+            }
             let (count, _) = self.curve_header()?;
             self.reader.skip(count * 8)?;
         }

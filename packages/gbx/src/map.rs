@@ -8,13 +8,15 @@ mod blocks;
 mod embedded;
 mod header;
 mod items;
-pub(crate) mod media;
+mod lightmap;
+pub mod media;
 mod metadata;
 
 pub use blocks::{BLOCK_SIZE, Block, block_variant};
 pub use embedded::{EmbeddedData, EmbeddedFile, EmbeddedItemModel};
 pub use header::MapHeader;
 pub use items::Item;
+pub use lightmap::{AirBlock, AirLight, Lightmap, Patch};
 
 pub const CLASS_MAP: u32 = 0x0304_3000;
 const CLASS_COLLECTOR_LIST: u32 = 0x0301_B000;
@@ -33,6 +35,8 @@ pub struct Map {
     pub flags: Option<u32>,
     pub size: [i32; 3],
     pub author_time_ms: Option<i32>,
+    /// The gold, silver and bronze times, when all are set.
+    pub medal_times_ms: Option<[u32; 3]>,
     #[serde(skip)]
     pub author_ghost: Option<crate::replay::Ghost>,
     pub author_clones: Vec<AuthorClone>,
@@ -42,7 +46,71 @@ pub struct Map {
     pub blocks: Vec<Block>,
     pub baked_blocks: Vec<Block>,
     pub items: Vec<Item>,
+    /// The checksums of the pictures that blocks and items show, by their path.
+    #[serde(skip)]
+    pub outside_files: OutsideFiles,
     pub embedded: EmbeddedData,
+    pub palette: ColorPalette,
+    /// The time of day the author set, from 0 at midnight to 1, instead of the decoration's.
+    pub day_time: Option<f32>,
+    /// The flights of the camera before the race.
+    pub intro: Vec<media::CameraFlight>,
+    /// The flights of the camera after a match.
+    pub podium: Vec<media::CameraFlight>,
+    /// The light that the game computed for the map, if it did and its layout is known.
+    #[serde(skip)]
+    pub lightmap: Option<Lightmap>,
+}
+
+/// What the colors of blocks and items look like, by the game's number for it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct ColorPalette(pub u8);
+
+impl ColorPalette {
+    /// The name in the game's color tables, where maps from before there were others are Classic.
+    pub fn name(self) -> &'static str {
+        const NAMES: [&str; 13] = [
+            "Classic", "Stunt", "Red", "Orange", "Yellow", "Lime", "Green", "Cyan", "Blue", "Purple", "Pink",
+            "White", "Black",
+        ];
+        NAMES.get(usize::from(self.0)).copied().unwrap_or(NAMES[0])
+    }
+}
+
+/// The files outside of the map that it uses, by their path.
+pub type OutsideFiles = std::collections::BTreeMap<String, OutsideFile>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutsideFile {
+    /// The SHA-256 of the content.
+    pub checksum: [u8; 32],
+    /// Where to download it, or empty.
+    pub url: String,
+}
+
+/// The color the author gave to a block or an item.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub enum MapColor {
+    #[default]
+    Default,
+    White,
+    Green,
+    Blue,
+    Red,
+    Black,
+}
+
+impl MapColor {
+    fn from_byte(byte: u8) -> Self {
+        match byte {
+            1 => Self::White,
+            2 => Self::Green,
+            3 => Self::Blue,
+            4 => Self::Red,
+            5 => Self::Black,
+            _ => Self::Default,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -104,7 +172,7 @@ impl Map {
                     r.bool32()?;
                     let version = r.u32()?;
                     ensure!(version == 6, "block data version {version}");
-                    map.blocks = blocks::read(r)?;
+                    map.blocks = blocks::read(r, &mut map.outside_files)?;
                 }
                 0x0304_3022 => {
                     map.flags = Some(r.u32()?);
@@ -123,16 +191,18 @@ impl Map {
                 0x0304_302A => {
                     r.bool32()?;
                 }
-                0x0304_3040 => map.items = items::read(r, map.blocks.len())?,
+                0x0304_3040 => map.items = items::read(r, map.blocks.len(), &mut map.outside_files)?,
                 0x0304_3044 => (map.clones_enabled, map.author_clones) = metadata::read(r)?,
                 0x0304_3048 => {
                     ensure!(r.u32()? == 0, "baked blocks version");
                     ensure!(r.u32()? == 6, "baked blocks block version");
-                    map.baked_blocks = blocks::read(r)?;
+                    map.baked_blocks = blocks::read(r, &mut map.outside_files)?;
                 }
                 0x0304_3049 => {
                     let version = r.u32()?;
-                    for _ in 0..4 {
+                    media::read(r, &mut map.intro)?;
+                    media::read(r, &mut map.podium)?;
+                    for _ in 0..2 {
                         media::node(r)?;
                     }
                     if version >= 2 {
@@ -148,6 +218,10 @@ impl Map {
                     map.build_version = Some(r.string()?);
                 }
                 0x0304_3054 => map.embedded = embedded::read(r)?,
+                0x0304_305B => {
+                    let objects = map.blocks.len() + map.baked_blocks.len() + map.items.len();
+                    map.lightmap = lightmap::read(r, objects).unwrap_or_default();
+                }
                 0x0304_305F => {
                     ensure!(r.u32()? == 0, "free blocks version");
                     for b in map.blocks.iter_mut().chain(map.baked_blocks.iter_mut()).filter(|b| b.is_free())
@@ -155,11 +229,30 @@ impl Map {
                         b.free = Some((r.vec3()?, r.vec3()?));
                     }
                 }
+                0x0304_3062 => {
+                    ensure!(r.u32()? == 0, "map colors version");
+                    let blocks = map.blocks.iter_mut().chain(&mut map.baked_blocks).map(|b| &mut b.color);
+                    for color in blocks.chain(map.items.iter_mut().map(|item| &mut item.color)) {
+                        *color = MapColor::from_byte(r.u8()?);
+                    }
+                }
                 0x0304_3063 => {
                     ensure!(r.u32()? == 0, "item animation phase version");
                     for item in &mut map.items {
                         item.anim_phase = r.u8()?;
                     }
+                }
+                0x0304_3056 => {
+                    ensure!(r.u32()? == 3, "day time version");
+                    r.u32()?;
+                    let time = r.u32()?;
+                    map.day_time = (time != u32::MAX).then_some(time as f32 / 65536.0);
+                    // Whether the time passes, and how long a day is.
+                    r.skip(12)?;
+                }
+                0x0304_306C => {
+                    ensure!(r.u32()? == 0, "color palette version");
+                    map.palette = ColorPalette(r.u8()?);
                 }
                 _ => return Ok(false),
             }
@@ -199,7 +292,7 @@ fn parameters(r: &mut Reader, map: &mut Map) -> Result<()> {
             0x0305_B002 => r.skip(64)?,
             0x0305_B003 => r.skip(24)?,
             0x0305_B004 => {
-                r.skip(12)?;
+                map.medal_times_ms = medal_times(r)?;
                 map.author_time_ms = r.opt_i32()?;
                 r.u32()?;
             }
@@ -212,7 +305,7 @@ fn parameters(r: &mut Reader, map: &mut Map) -> Result<()> {
             0x0305_B008 => r.skip(8)?,
             0x0305_B00A => {
                 r.string()?;
-                r.skip(12)?;
+                map.medal_times_ms = medal_times(r)?;
                 map.author_time_ms = r.opt_i32()?;
                 r.skip(8)?;
             }
@@ -222,6 +315,12 @@ fn parameters(r: &mut Reader, map: &mut Map) -> Result<()> {
         }
         Ok(true)
     })
+}
+
+/// The times are written from bronze to gold.
+fn medal_times(r: &mut Reader) -> Result<Option<[u32; 3]>> {
+    let [bronze, silver, gold] = [r.u32()?, r.u32()?, r.u32()?];
+    Ok(Some([gold, silver, bronze]).filter(|times| !times.contains(&u32::MAX)))
 }
 
 fn waypoint_property(r: &mut Reader) -> Result<Waypoint> {

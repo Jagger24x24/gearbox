@@ -1,0 +1,340 @@
+//! Runs a small menu in the place of the game's, for what its scripts count on.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use anyhow::{Context, Result};
+use gearbox_menus::{
+    Answer, Change, Content, Crossing, Driver, Landmark, LandmarkKind, Memory, Menus, Order, Outside, Owner,
+    Question, Rival, Rules, Run, Server, Shape, Track, Wish,
+};
+
+const EDGES: [f32; 2] = [160.0, 90.0];
+const MENU: &str = "ManiaApps/Nadeo/Trackmania/Menus/MainMenu.Script.txt";
+const MODE: &str = "Modes/Test.Script.txt";
+
+#[derive(Clone, Default)]
+struct Seen {
+    log: Rc<RefCell<Vec<String>>>,
+    asked: Rc<RefCell<Vec<Question>>>,
+}
+
+struct Fake {
+    script: String,
+    seen: Seen,
+    answers: HashMap<u32, Answer>,
+}
+
+impl Outside for Fake {
+    fn file(&mut self, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn script(&self, path: &str) -> Result<String> {
+        matches!(path, MENU | MODE).then(|| self.script.clone()).with_context(|| format!("no script {path}"))
+    }
+    fn ask(&mut self, question: Question) -> u32 {
+        let body = match &question {
+            Question::Folder(folder) if folder.content == Content::Tracks => {
+                r#"{"path":"Mine","above":"","folders":["Mine\\Old"],"files":[{"uid":"abc","name":"Ice",
+                    "file":"Mine\\Ice.Map.Gbx","authorTime":1000,"medals":[1100,1200,1300]}]}"#
+            }
+            _ => "",
+        };
+        self.seen.asked.borrow_mut().push(question);
+        let ticket = self.answers.len() as u32;
+        self.answers.insert(ticket, Answer { status: 200, body: body.into() });
+        ticket
+    }
+    fn answer(&mut self, ticket: u32) -> Option<Answer> {
+        self.answers.get(&ticket).cloned()
+    }
+    fn known_name(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn record(&self, map: &str) -> Option<i32> {
+        (map == "abc").then_some(1150)
+    }
+    fn is_online(&self) -> bool {
+        true
+    }
+    fn is_picture_coming(&mut self, _: &str) -> bool {
+        false
+    }
+    fn text_width(&mut self, _: &str, text: &str, _: f32) -> f32 {
+        text.len() as f32
+    }
+    fn player_name(&self) -> String {
+        "Player".into()
+    }
+    fn account(&self) -> String {
+        "account".into()
+    }
+    fn zone(&self) -> String {
+        "World".into()
+    }
+    fn clock_offset(&self) -> i64 {
+        0
+    }
+    fn log(&mut self, message: &str) {
+        self.seen.log.borrow_mut().push(message.into());
+    }
+
+    fn script_log(&mut self, message: &str) {
+        self.seen.log.borrow_mut().push(message.into());
+    }
+}
+
+/// Run a menu for a few pictures.
+fn run(script: &str) -> (Menus, Seen) {
+    let seen = Seen::default();
+    let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new() };
+    let mut menus = Menus::new(Box::new(fake), Memory::new(Default::default())).unwrap();
+    for picture in 1..=10 {
+        menus.advance(picture * 16, EDGES);
+    }
+    (menus, seen)
+}
+
+/// A menu with one page, and what it does after making it.
+fn with_page(page: &str, rest: &str) -> String {
+    format!(
+        "main() {{ declare CUILayer Layer = UILayerCreate(); Layer.ManialinkPage = \"\"\"{page}\"\"\"; {rest} \
+         while (True) yield; }}"
+    )
+}
+
+#[test]
+fn a_hidden_page_starts_when_it_is_seen_and_hears_what_came_before() {
+    let page = r#"<manialink version="3"><script><!--
+        main() {
+            log("starts");
+            while (True) {
+                yield;
+                foreach (Event in PendingEvents) if (Event.CustomEventType == "Hello") log("hears");
+            }
+        }
+    --></script></manialink>"#;
+    let rest = r#"Layer.IsVisible = False; yield; yield; log("still hidden");
+        LayerCustomEvent(Layer, "Hello", []); yield; Layer.IsVisible = True;"#;
+    let (_, seen) = run(&with_page(page, rest));
+    assert_eq!(*seen.log.borrow(), ["still hidden", "starts", "hears"]);
+}
+
+#[test]
+fn a_long_text_is_squeezed_into_its_label() {
+    let page = r#"<manialink version="3"><label size="5 5" text="0123456789" /><label size="20 5" text="0123" />
+        </manialink>"#;
+    let (menus, _) = run(&with_page(page, ""));
+    let stretches: Vec<_> = menus
+        .drawn()
+        .iter()
+        .filter_map(|drawn| match &drawn.shape {
+            Shape::Line(line) => Some((line.text.clone(), line.stretch)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stretches, [("0123456789".to_string(), 0.5), ("0123".to_string(), 1.0)]);
+}
+
+#[test]
+fn nothing_is_ever_sent() {
+    let script = r#"main() {
+        declare Request = Http.CreatePost("https://live-services.trackmania.nadeo.live/api/x", "{}");
+        log("" ^ Request.IsCompleted ^ " " ^ Request.StatusCode);
+    }"#;
+    let (_, seen) = run(script);
+    assert_eq!(seen.log.borrow().last().unwrap(), "True 403");
+    assert!(seen.asked.borrow().is_empty());
+}
+
+#[test]
+fn the_players_tracks_are_listed_with_their_medals() {
+    let script = r#"main() {
+        declare CTaskResult_MapList Task = DataFileMgr.Map_GetFilteredGameList(4, "Mine", False, True, True);
+        while (Task.IsProcessing) yield;
+        declare Map = Task.MapInfos[0];
+        log(Task.SubFolders[0] ^ " " ^ Map.FileName ^ " " ^ Map.TMObjective_GoldTime);
+        log("" ^ ScoreMgr.Map_GetMedal(NullId, Map.MapUid, "PersonalBest", "", "TimeAttack", ""));
+    }"#;
+    let (_, seen) = run(script);
+    assert_eq!(*seen.log.borrow(), [r"Mine\Old Mine\Ice.Map.Gbx 1100", "2"]);
+}
+
+/// Begin a race with one driver by the rules in a script.
+fn race(script: &str) -> (Menus, Seen) {
+    race_with(script, Memory::new(Default::default()), None)
+}
+
+fn race_with(script: &str, memory: Memory, server: Option<Server>) -> (Menus, Seen) {
+    let seen = Seen::default();
+    let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new() };
+    let mark = |kind| Landmark { kind, group: 0, position: [0.0; 3] };
+    let landmarks = [LandmarkKind::Start, LandmarkKind::Checkpoint, LandmarkKind::Finish].map(mark).into();
+    let driver = Driver { name: "Player".into(), ..Driver::default() };
+    let rules = Rules {
+        script: MODE.into(),
+        settings: Vec::new(),
+        track: Track { landmarks, ..Track::default() },
+        drivers: vec![driver],
+        screens: 0,
+        record: None,
+        opponent: None,
+        has_next: false,
+        server,
+    };
+    let race = Menus::race(Box::new(fake), memory, &rules).unwrap();
+    (race, seen)
+}
+
+#[test]
+fn the_rules_know_everybody_on_the_server() {
+    let (mut race, seen) = race(
+        r#"#RequireContext CSmMode
+main() {
+    while (True) {
+        yield;
+        foreach (Event in PendingEvents) {
+            if (Event.Type == CSmModeEvent::EType::OnPlayerTriggersWaypoint) {
+                log("crossed "^Event.Player.User.Name^" "^Event.WaypointTime^" "^Event.IsFinish);
+            } else if (Event.Type == CSmModeEvent::EType::OnPlayerAdded) {
+                log("came "^Event.Player.User.Name^" "^Event.Player.Score.BestRaceTimes);
+            } else if (Event.Type == CSmModeEvent::EType::OnPlayerRemoved) {
+                log("left "^Event.User.Name^" "^Players.count);
+            }
+        }
+    }
+}"#,
+    );
+    let rival = |times: &[i32]| Rival {
+        number: 3,
+        name: "Guest".into(),
+        best: Some(9000),
+        times: times.into(),
+        race_length: 2,
+    };
+    // The last times belong to the next race.
+    let seen_there =
+        [vec![rival(&[])], vec![rival(&[4000])], vec![rival(&[4000, 8000])], vec![rival(&[3000])]];
+    race.advance(0, EDGES);
+    for (picture, rivals) in seen_there.iter().chain([&Vec::new()]).enumerate() {
+        race.follow_rivals(rivals);
+        race.advance(16 * (picture as i32 + 1), EDGES);
+    }
+    let expected = [
+        "came Guest [9000]",
+        "crossed Guest 4000 False",
+        "crossed Guest 8000 True",
+        "crossed Guest 3000 False",
+        "left Guest 1",
+    ];
+    assert_eq!(*seen.log.borrow(), expected);
+}
+
+#[test]
+fn a_downloaded_ghost_drives_along() {
+    let (mut race, seen) = race(
+        r#"#RequireContext CSmMode
+main() {
+    declare Task <=> DataFileMgr.Ghost_Download("", "https://example.com/ghost");
+    while (Task.IsProcessing) yield;
+    log(""^Task.HasSucceeded^" "^Task.Ghost.Result.Time);
+    GhostMgr.Ghost_Add(Task.Ghost);
+    while (True) yield;
+}"#,
+    );
+    let mut advance = |time| {
+        race.advance(time, EDGES);
+        race.take_orders()
+    };
+    let orders = advance(16);
+    let [Order::Download { address, task }] = &orders[..] else { panic!("{orders:?}") };
+    assert_eq!(address, "https://example.com/ghost");
+    let run = Run { name: "Rival".into(), times: vec![1000, 2000] };
+    race.finish_download(*task, Some((*task, &run)));
+    race.advance(32, EDGES);
+    let orders = race.take_orders();
+    assert_eq!(*seen.log.borrow(), ["True 2000"]);
+    assert!(matches!(&orders[..], [Order::AddGhost { label, .. }] if label.name == "Rival"), "{orders:?}");
+}
+
+#[test]
+fn menus_behind_a_race_leave_its_variables_alone() {
+    let memory = Memory::new(Default::default());
+    let fake = Fake { script: "main() {}".into(), seen: Seen::default(), answers: HashMap::new() };
+    let mut menus = Menus::new(Box::new(fake), memory.clone()).unwrap();
+    let (mut race, seen) = race_with(
+        r#"#RequireContext CSmMode
+Integer Known() {
+    declare Integer Answer for Teams[0] = 0;
+    return Answer;
+}
+main() {
+    declare Integer Answer for Teams[0] = 0;
+    Answer = 42;
+    while (Now < 500) yield;
+    log(""^Known());
+    while (True) yield;
+}"#,
+        memory,
+        None,
+    );
+    for time in (0..600).step_by(16) {
+        race.advance(time, EDGES);
+        menus.advance(time, EDGES);
+    }
+    assert_eq!(*seen.log.borrow(), ["42"]);
+}
+
+#[test]
+fn a_finish_counts_even_if_the_rules_do_not_ask() {
+    let server = Server { name: "Server".into(), is_own: true };
+    let (mut race, _) =
+        race_with("main() { while (True) yield; }", Memory::new(Default::default()), Some(server));
+    let mut orders_after = |time| {
+        race.cross(0, 2, time, Crossing::Finish);
+        race.advance(16, EDGES);
+        race.take_orders().len()
+    };
+    assert_eq!(orders_after(2000), 1);
+    assert_eq!(orders_after(3000), 0, "a slower run was kept");
+}
+
+#[test]
+fn the_wheel_counts_as_the_mouse() {
+    let (mut menus, seen) = run(r#"
+main() {
+	while (True) {
+		log(Input.TimeSinceLatestMouseActivity ^ " " ^ Input.TimeSinceLatestKeyboardActivity);
+		yield;
+	}
+}"#);
+    menus.scroll(true);
+    menus.advance(5000, EDGES);
+    menus.advance(5100, EDGES);
+    let log = seen.log.borrow();
+    let last: Vec<i32> = log.last().unwrap().split(' ').map(|time| time.parse().unwrap()).collect();
+    assert!(last[0] < last[1], "{last:?}");
+}
+
+#[test]
+fn a_page_changes_the_settings_and_waits_for_a_key() {
+    let (mut menus, seen) = run(r#"
+main() {
+	ManiaPlanet.UserMgr.MainUserProfile.User_Trigram = "NEW";
+	ManiaPlanet.DisplaySettings.DisplayMode = CDisplaySettings::EDisplayMode::Windowed;
+	ManiaPlanet.DisplaySettings_Apply();
+	ManiaPlanet.Dialog_BindInput(1, Input.Pads[0]);
+	while (!ManiaPlanet.Dialog_IsFinished) yield;
+	log(ManiaPlanet.Dialog_Success);
+}"#);
+    assert_eq!(&*menus.option(Owner::Profile, "User_Trigram").text(), "NEW");
+    assert_eq!(&*menus.option(Owner::Display, "DisplayMode").text(), "Windowed");
+    let bind = Change::Bind { action: Some(1), on_keyboard: true };
+    assert_eq!(menus.take_wishes(), [Wish::Change(Change::Apply), Wish::Change(bind)]);
+    menus.advance(32, EDGES);
+    assert!(seen.log.borrow().is_empty());
+    menus.finish_dialog(true);
+    menus.advance(48, EDGES);
+    assert_eq!(*seen.log.borrow(), ["True"]);
+}

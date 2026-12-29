@@ -13,6 +13,7 @@ description = "Runs: the inputs gearbox drives, and records read from replays an
 [dependencies]
 anyhow = "1"
 gearbox-engine = { path = "../engine" }
+gearbox-platform = { path = "../platform" }
 gearbox-gbx = { path = "../gbx" }
 gearbox-packs = { path = "../packs" }
 gearbox-world = { path = "../world" }

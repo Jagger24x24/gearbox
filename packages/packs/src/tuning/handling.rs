@@ -1,33 +1,55 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use gearbox_engine::vehicle::tuning::GearTable;
 
 use super::{Archive, Entry, Target};
 
 impl Archive<'_> {
     pub(super) fn impact_and_adhesion(&mut self, entry: &mut Entry) -> Result<()> {
-        self.version(37)?;
-        self.reader.skip(2 * 4)?;
-        self.skip_curves(1)?;
+        let older = self.version_since(34, 37)?;
+        entry.tuning.classic.force_height = self.reader.f32()?;
+        entry.tuning.classic.along_ground_enabled = self.reader.u32()?;
+        entry.tuning.classic.steering_drag_by_speed = self.curve()?;
         entry.tuning.volume_impact_duration = self.curve()?;
         entry.tuning.impact_thrust_by_speed = self.curve()?;
+        let classic = &mut entry.tuning.classic;
+        classic.impact_thrust = self.reader.f32()?;
+        classic.coast_drag_by_speed = self.curve()?;
         self.reader.skip(4)?;
-        self.skip_curves(1)?;
-        self.reader.skip(4)?;
-        self.skip_curves(3)?;
-        self.reader.skip(5 * 4)?;
-        self.skip_curves(1)?;
+        classic.grip_by_side_speed = self.curve()?;
+        classic.brake_by_speed = self.curve()?;
+        classic.drift_brake_by_speed = self.curve()?;
+        classic.drift_slip_side_speed = self.reader.f32()?;
+        classic.drift_slip_brake_speed = self.reader.f32()?;
+        classic.drift_push = self.reader.f32()?;
+        classic.drift_side_speed = self.reader.f32()?;
+        classic.drift_brake_speed = self.reader.f32()?;
+        classic.impact_absorption_by_speed = self.curve()?;
         entry.tuning.reverse_speed_limit = self.reader.f32()?;
-        self.skip_curves(3)?;
+        classic.pedal_release_drag_by_speed = self.curve()?;
+        classic.rolling_drag_by_speed = self.curve()?;
+        classic.impact_drag_by_speed = self.curve()?;
         entry.tuning.impact_thrust_limit_ms = self.reader.u32()?;
-        self.reader.skip(4)?;
-        self.skip_curves(1)?;
-        self.reader.skip(6 * 4)?;
+        classic.drift_landing_ms = self.reader.u32()?;
+        classic.sideways_drag_by_speed = self.curve()?;
+        classic.spin_damping_start = self.reader.f32()?;
+        classic.spin_damping_linear = self.reader.f32()?;
+        classic.spin_damping_quadratic = self.reader.f32()?;
+        classic.ground_hold_ms = self.reader.u32()?;
+        classic.wheel_hold_ms = self.reader.u32()?;
+        classic.downforce_hold_ms = self.reader.u32()?;
         entry.tuning.adhesion_enabled = self.reader.u32()?;
         entry.tuning.adhesion_force_scale = self.reader.f32()?;
         entry.tuning.adhesion_gravity_scale = self.reader.f32()?;
         entry.tuning.adhesion_by_horizontal_speed = self.curve()?;
         entry.tuning.adhesion_hold_ms = self.reader.u32()?;
-        self.reader.skip(6 * 4)?;
+        let classic = &mut entry.tuning.classic;
+        classic.sticky_drive_enabled = self.reader.u32()?;
+        classic.sticky_speed_offset = self.reader.f32()?;
+        classic.sticky_drive_scale = self.reader.f32()?;
+        self.reader.skip(3 * 4)?;
+        if older {
+            return Ok(());
+        }
         entry.tuning.fallback_mass = self.reader.f32()?;
         entry.tuning.impact_yaw_enabled = self.reader.u32()?;
         entry.tuning.impact_yaw_duration = self.curve()?;
@@ -36,10 +58,19 @@ impl Archive<'_> {
     }
 
     pub(super) fn air_control(&mut self, entry: &mut Entry) -> Result<()> {
-        self.version(7)?;
+        let version = self.reader.u32()?;
+        ensure!(matches!(version, 0 | 7), "unsupported tuning chunk version {version}");
+        self.older_curves = version == 0;
         entry.tuning.air_control_window = self.reader.u32()?;
         entry.tuning.yaw_hold_threshold = self.reader.f32()?;
         entry.tuning.roll_damping = self.curve()?;
+        if self.older_curves {
+            entry.tuning.level_air_control = self.reader.u32()?;
+            entry.tuning.classic.yaw_drag_countersteer = self.reader.f32()?;
+            entry.tuning.classic.yaw_drag = self.reader.f32()?;
+            entry.tuning.classic.pitch_drag_braking = self.reader.f32()?;
+            return Ok(());
+        }
         self.reader.skip(5 * 4)?;
         entry.tuning.level_air_control = self.reader.u32()?;
         entry.tuning.pitch_control = self.curve()?;
@@ -57,12 +88,15 @@ impl Archive<'_> {
     pub(super) fn gearbox(&mut self, entry: &mut Entry) -> Result<()> {
         self.version(5)?;
         entry.tuning.maximum_rpm = self.reader.f32()?;
-        self.reader.skip(3 * 4)?;
+        entry.tuning.classic.idle_rpm = self.reader.f32()?;
+        entry.tuning.classic.rpm_response = self.reader.f32()?;
+        entry.tuning.classic.shift_seconds = self.reader.f32()?;
         entry.tuning.rpm_air_acceleration = self.reader.f32()?;
         entry.tuning.rpm_air_deceleration = self.reader.f32()?;
         entry.tuning.rpm_loaded_deceleration = self.reader.f32()?;
         entry.tuning.rpm_loaded_acceleration = self.reader.f32()?;
-        self.reader.skip(2 * 4)?;
+        entry.tuning.classic.launch_thrust_scale = self.reader.f32()?;
+        entry.tuning.classic.launch_release_ratio = self.reader.f32()?;
         entry.tuning.rpm_launch_rate = self.reader.f32()?;
         entry.tuning.rpm_coast_rate = self.reader.f32()?;
         entry.tuning.forward_launch_upper_speed = self.reader.f32()?;
@@ -72,7 +106,9 @@ impl Archive<'_> {
         entry.tuning.gear_ratios = GearTable(self.floats()?);
         entry.tuning.upshift_ratios = GearTable(self.floats()?);
         entry.tuning.downshift_ratios = GearTable(self.floats()?);
-        self.reader.skip(3 * 4)?;
+        entry.tuning.classic.launch_time_scale = self.reader.f32()?;
+        entry.tuning.classic.launch_thrust_enabled = self.reader.u32()?;
+        entry.tuning.classic.launch_rpm_ratio = self.reader.f32()?;
         Ok(())
     }
 
@@ -90,7 +126,7 @@ impl Archive<'_> {
     }
 
     pub(super) fn jump_and_control(&mut self, entry: &mut Entry) -> Result<()> {
-        self.version(5)?;
+        let older = self.version_since(3, 5)?;
         entry.tuning.jump_forward = self.reader.f32()?;
         entry.tuning.jump_up = self.reader.f32()?;
         entry.tuning.held_jump_forward = self.reader.f32()?;
@@ -111,7 +147,50 @@ impl Archive<'_> {
         entry.tuning.effect_gravity = self.reader.f32()?;
         entry.tuning.effect_speed = self.reader.f32()?;
         self.reader.skip(4 * 4)?;
-        self.skip_curves(1)?;
+        if !older {
+            self.skip_curves(1)?;
+        }
+        Ok(())
+    }
+
+    /// How a car behaves the less upright it is.
+    pub(super) fn uprightness(&mut self, entry: &mut Entry) -> Result<()> {
+        let classic = &mut entry.tuning.classic;
+        classic.falling_grip_lower_speed = self.reader.f32()?;
+        classic.falling_grip_upper_speed = self.reader.f32()?;
+        classic.falling_grip_lower_forward_speed = self.reader.f32()?;
+        classic.falling_grip_upper_forward_speed = self.reader.f32()?;
+        classic.upright_full_degrees = self.reader.f32()?;
+        classic.upright_none_degrees = self.reader.f32()?;
+        classic.pitch_full_degrees = self.reader.f32()?;
+        classic.pitch_none_degrees = self.reader.f32()?;
+        self.reader.skip(4)?;
+        classic.sideways_grip_minimum = self.reader.f32()?;
+        classic.downforce_minimum = self.reader.f32()?;
+        classic.falling_grip_scale = self.reader.f32()?;
+        classic.roll_compensation = self.reader.f32()?;
+        classic.roll_full_degrees = self.reader.f32()?;
+        self.reader.skip(4)?;
+        classic.steep_climb_grip = self.reader.f32()?;
+        classic.tilted_grip_enabled = self.reader.u32()?;
+        Ok(())
+    }
+
+    pub(super) fn steering_response(&mut self, entry: &mut Entry) -> Result<()> {
+        let classic = &mut entry.tuning.classic;
+        classic.gas_rate = self.reader.f32()?;
+        classic.brake_rate = self.reader.f32()?;
+        classic.steer_rate = self.reader.f32()?;
+        classic.steer_return_rate = self.reader.f32()?;
+        classic.turn_radius_by_speed = self.curve()?;
+        classic.drift_steer_rate_by_angle = self.curve()?;
+        classic.drift_release_rate_by_angle = self.curve()?;
+        classic.drift_counter_rate_by_angle = self.curve()?;
+        classic.steer_rate_by_speed = self.curve()?;
+        classic.drift_steer_rate_by_speed = self.curve()?;
+        classic.steer_rate_kind = self.reader.u32()?;
+        classic.steer_exponent_by_speed = self.curve()?;
+        classic.instant_pedals = self.reader.u32()?;
         Ok(())
     }
 

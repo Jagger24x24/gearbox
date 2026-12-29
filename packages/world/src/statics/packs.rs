@@ -13,6 +13,19 @@ use crate::statics::model::{BlockKey, BlockModel, Catalog, Part, PartLocation};
 use crate::statics::place::Iso;
 use crate::statics::veget::Orientation;
 
+/// A block's file, which comes with the map or from the packs.
+pub fn read_block(
+    map: &gearbox_gbx::Map,
+    packs: &gearbox_packs::packs::PackSet,
+    path: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let key = gearbox_packs::packs::path_key(path);
+    match map.embedded.files.iter().find(|file| gearbox_packs::packs::path_key(&file.path) == key) {
+        Some(file) => gearbox_packs::embedded::plain_gbx(&file.data),
+        None => packs.read_path(path),
+    }
+}
+
 pub fn environment(map: &gearbox_gbx::Map) -> Result<&'static str, String> {
     collection_environment(map.collection.as_deref().or(map.decoration_collection.as_deref()))
 }

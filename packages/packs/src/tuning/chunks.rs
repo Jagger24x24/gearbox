@@ -11,7 +11,8 @@ impl Archive<'_> {
                 self.reader.skip(4)?;
             }
             0x090eb001 | 0x090ed035 | 0x090ed03b | 0x090ed03c | 0x090ed042 | 0x090ed043 | 0x090ed047
-            | 0x090ed05f | 0x090ed066 | 0x090ed078 => self.reader.skip(4)?,
+            | 0x090ed05f | 0x090ed066 => self.reader.skip(4)?,
+            0x090ed078 => entry.tuning.classic.roll_torque_limit = self.reader.f32()?,
             0x090ed000 => {
                 self.reader.skip(4)?;
                 entry.tuning.steering_angle_constant = self.reader.f32()?;
@@ -60,7 +61,16 @@ impl Archive<'_> {
                 entry.tuning.air_gravity = self.reader.f32()?;
                 entry.tuning.thrust_pitch_offset = self.reader.f32()?;
             }
-            0x090ed01f | 0x090ed07d | 0x090ed084 => self.reader.skip(3 * 4)?,
+            0x090ed01f => self.reader.skip(3 * 4)?,
+            0x090ed07d => {
+                self.reader.skip(2 * 4)?;
+                entry.tuning.classic.steer_limit_rate = self.reader.f32()?;
+            }
+            0x090ed084 => {
+                entry.tuning.classic.drift_grip_rate = self.reader.f32()?;
+                entry.tuning.classic.drift_release_grip_rate = self.reader.f32()?;
+                entry.tuning.classic.drift_counter_grip_rate = self.reader.f32()?;
+            }
             0x090ed020 => self.reader.skip(4 * 4)?,
             0x090ed023 => {
                 entry.tuning.impulse_angular_blend = self.reader.f32()?;
@@ -131,35 +141,44 @@ impl Archive<'_> {
             }
             0x090ed088 => entry.tuning.substep_distance = self.reader.f32()?,
             0x090ed089 => {
-                self.version(10)?;
+                self.version_since(9, 10)?;
                 entry.tuning.adhesion_downforce = self.curve()?;
-                self.reader.skip(17 * 4)?;
+                self.uprightness(entry)?;
                 self.skip_curves(3)?;
             }
             0x090ed08a => {
-                self.version(8)?;
-                self.reader.skip(4 * 4)?;
-                self.skip_curves(6)?;
-                self.reader.skip(4)?;
-                self.skip_curves(1)?;
-                self.reader.skip(4)?;
+                self.version_since(7, 8)?;
+                self.steering_response(entry)?;
             }
             0x090ed08b => self.impact_and_adhesion(entry)?,
             0x090ed08c => {
                 self.version(1)?;
-                self.reader.skip(5 * 4)?;
+                let classic = &mut entry.tuning.classic;
+                classic.wheel_impact_bounce = self.reader.f32()?;
+                classic.body_impact_bounce = self.reader.f32()?;
+                classic.side_impact_bounce = self.reader.f32()?;
+                classic.roof_impact_grip = self.reader.f32()?;
+                classic.impact_spin = self.reader.f32()?;
             }
             0x090ed08d => {
                 self.version(6)?;
-                self.reader.skip(7 * 4)?;
+                let classic = &mut entry.tuning.classic;
+                classic.suspension_hold_ms = self.reader.f32()?;
+                classic.suspension_always = self.reader.u32()?;
+                classic.suspension_hold_fades = self.reader.u32()?;
+                classic.landing_window_ms = self.reader.f32()?;
+                classic.landing_pitch_scale = self.reader.f32()?;
+                classic.landing_pitch_rate = self.reader.f32()?;
+                classic.sticky_suspension_enabled = self.reader.u32()?;
             }
             0x090ed08e => {
-                self.version(4)?;
-                self.node_array(entry, true)?;
+                let older = self.version_since(3, 4)?;
+                let cameras = self.node_array(entry, true)?;
                 self.node_array(entry, true)?;
                 self.node(entry, Target::Other)?;
                 self.node(entry, Target::Other)?;
-                self.node_array(entry, false)?;
+                let alternates = if older { Vec::new() } else { self.node_array(entry, false)? };
+                entry.models.cameras = [cameras, alternates];
             }
             0x090ed094 => self.turbo(entry)?,
             0x090ed095 => self.air_control(entry)?,
@@ -167,7 +186,16 @@ impl Archive<'_> {
             0x090ed097 => self.friction(entry)?,
             0x090ed098 => {
                 self.version(2)?;
-                self.reader.skip(9 * 4)?;
+                self.reader.skip(4)?;
+                let classic = &mut entry.tuning.classic;
+                classic.ledge_push_ms = self.reader.u32()?;
+                classic.ledge_force_scale = self.reader.f32()?;
+                classic.ledge_speed_limit = self.reader.f32()?;
+                classic.ledge_jump_ms = self.reader.u32()?;
+                classic.ledge_jump_scale = self.reader.f32()?;
+                classic.ledge_lower_speed = self.reader.f32()?;
+                classic.ledge_upper_speed = self.reader.f32()?;
+                classic.downforce_along_world = self.reader.u32()?;
             }
             0x090ed099 | 0x090ed09a => {
                 self.version(0)?;
@@ -175,7 +203,7 @@ impl Archive<'_> {
             }
             0x090ed09b => self.jump_and_control(entry)?,
             0x090ed09c => {
-                self.version(21)?;
+                self.version_since(20, 21)?;
                 self.skip_curves(3)?;
                 self.reader.skip(2 * 4)?;
                 self.node(entry, Target::Other)?;
@@ -197,13 +225,18 @@ impl Archive<'_> {
             0x090ed09d => self.water_reference(entry)?,
             WATER_MODEL => self.water_model(entry)?,
             0x090ed09e => {
-                self.version(8)?;
+                let older = self.version_since(5, 8)?;
                 self.reader.skip(8 * 4)?;
-                self.skip_curves(2)?;
-                self.reader.skip(3 * 4)?;
+                self.skip_curves(1)?;
+                if older {
+                    self.reader.skip(2 * 4)?;
+                } else {
+                    self.skip_curves(1)?;
+                    self.reader.skip(3 * 4)?;
+                }
             }
             0x090ed09f => {
-                self.version(14)?;
+                self.version_since(13, 14)?;
                 self.skip_curves(1)?;
                 self.reader.skip(4 * 4)?;
                 self.skip_curves(2)?;
@@ -266,6 +299,7 @@ impl Archive<'_> {
                     entry.tuning.transform_height_offset = self.reader.f32()?;
                 }
             }
+            _ if self.older_chunk(id, entry)? => {}
             _ => bail!("unsupported tuning chunk {id:08x}"),
         }
         Ok(())

@@ -5,6 +5,8 @@ pub mod map;
 pub mod reader;
 pub mod record;
 pub mod replay;
+pub mod save;
+pub mod writer;
 
 pub use container::Container;
 pub use map::Map;

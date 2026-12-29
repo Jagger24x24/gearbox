@@ -72,6 +72,8 @@ fn count(r: &mut Reader, max: usize) -> Result<usize> {
     Ok(n)
 }
 
+const CLASS: u32 = 0x0900_c000;
+
 fn i16_(r: &mut Reader) -> Result<i16> {
     r.i16()
 }
@@ -192,6 +194,44 @@ fn skip_id(r: &mut Reader) -> Result<()> {
 
 fn r_slice(r: &Reader, start: usize, end: usize) -> Vec<u8> {
     r.buf()[start..end].to_vec()
+}
+
+/// Blank the meshes among a file's own collision shapes, for a reader that has them elsewhere.
+pub fn blank_meshes(file: &mut [u8]) -> Result<()> {
+    let starts: Vec<usize> = crate::nodes::layout(file)?
+        .nodes
+        .iter()
+        .filter(|node| node.class_id == CLASS && node.index != 0)
+        .map(|node| node.start)
+        .collect();
+    for start in starts {
+        for part in mesh_parts(file, start).into_iter().flatten() {
+            file[part].fill(0);
+        }
+    }
+    Ok(())
+}
+
+/// Where the vertices and the triangles of a shape are.
+fn mesh_parts(file: &[u8], start: usize) -> Option<[std::ops::Range<usize>; 2]> {
+    let mut r = Reader::new(file);
+    r.skip(start).ok()?;
+    if r.u32().ok()? != 0x0900_c003 {
+        return None;
+    }
+    if r.u32().ok()? >= 2 {
+        r.u32().ok()?;
+    }
+    if (r.i32().ok()?, r.i32().ok()?) != (7, 7) {
+        return None;
+    }
+    let mut part = |size: usize| {
+        let bytes = size * count(&mut r, 1 << 22).ok()?;
+        let start = r.pos();
+        r.skip(bytes).ok()?;
+        Some(start..start + bytes)
+    };
+    Some([part(12)?, part(16)?])
 }
 
 pub fn read_node(

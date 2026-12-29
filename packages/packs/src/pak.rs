@@ -1,4 +1,4 @@
-use std::fs::File;
+use gearbox_platform::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -42,6 +42,19 @@ pub struct PakFile {
 }
 
 impl PakFile {
+    /// A file of a [store](crate::store), under its whole path.
+    pub(crate) fn stored(path: String, class_id: u32, size: u32) -> Self {
+        Self {
+            folder: None,
+            name: path,
+            unknown: 0,
+            uncompressed_size: size,
+            compressed_size: size,
+            offset: 0,
+            class_id,
+            flags: 0,
+        }
+    }
     pub fn is_compressed(&self) -> bool {
         self.flags & 0x3c != 0
     }
@@ -87,24 +100,35 @@ impl Plain<'_> {
 pub struct DecReader<'a, 'k> {
     src: &'a [u8],
     src_pos: usize,
-    cipher: Cipher<'k>,
+    cipher: Option<Cipher<'k>>,
     block: [u8; 8],
     block_pos: usize,
 }
 
 impl<'a, 'k> DecReader<'a, 'k> {
     pub fn new(src: &'a [u8], cipher: Cipher<'k>) -> Self {
-        DecReader { src, src_pos: 0, cipher, block: [0; 8], block_pos: 8 }
+        DecReader { src, src_pos: 0, cipher: Some(cipher), block: [0; 8], block_pos: 8 }
     }
-    pub fn cipher(&mut self) -> &mut Cipher<'k> {
-        &mut self.cipher
+    /// Read data that is not encrypted.
+    pub fn plain(src: &'a [u8]) -> Self {
+        DecReader { src, src_pos: 0, cipher: None, block: [0; 8], block_pos: 8 }
+    }
+    fn dummy_write(&mut self, bytes: &[u8]) {
+        if let Some(cipher) = &mut self.cipher {
+            cipher.dummy_write(bytes);
+        }
     }
     pub fn byte(&mut self) -> Result<u8> {
+        let Some(cipher) = &mut self.cipher else {
+            let byte = *self.src.get(self.src_pos).context("data truncated")?;
+            self.src_pos += 1;
+            return Ok(byte);
+        };
         if self.block_pos == 8 {
             ensure!(self.src_pos + 8 <= self.src.len(), "encrypted data truncated");
             let c = u64::from_le_bytes(self.src[self.src_pos..self.src_pos + 8].try_into().unwrap());
             self.src_pos += 8;
-            self.block = self.cipher.next_block(c).to_le_bytes();
+            self.block = cipher.next_block(c).to_le_bytes();
             self.block_pos = 0;
         }
         let b = self.block[self.block_pos];
@@ -137,9 +161,19 @@ impl<'a, 'k> DecReader<'a, 'k> {
     }
 }
 
+/// What the pack header lists.
+struct Index {
+    gbx_headers_start: u32,
+    file_size: u32,
+    flags: u32,
+    folders: Vec<Folder>,
+    files: Vec<PakFile>,
+}
+
 pub struct Pak {
     pub path: PathBuf,
-    file: File,
+    /// Missing for a pack in a store, whose files are apart.
+    file: Option<File>,
     pub len: u64,
     pub version: u32,
     pub checksum: [u8; 32],
@@ -160,6 +194,30 @@ pub struct Pak {
 }
 
 impl Pak {
+    pub(crate) fn stored(path: PathBuf, files: Vec<PakFile>) -> Self {
+        Self {
+            path,
+            len: 0,
+            file: None,
+            version: 0,
+            checksum: [0; 32],
+            header_flags: 0,
+            header_max_size: 0,
+            title_id: String::new(),
+            usage_sub_dir: String::new(),
+            creation_build_info: String::new(),
+            header_iv_offset: 0,
+            header: Vec::new(),
+            key: None,
+            bf: None,
+            gbx_headers_start: 0,
+            file_size: 0,
+            flags: 0,
+            folders: Vec::new(),
+            files,
+        }
+    }
+
     pub fn open(path: &Path, key: Option<[u8; 16]>) -> Result<Pak> {
         let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let mut head = vec![0u8; 0x4000];
@@ -206,7 +264,7 @@ impl Pak {
         let mut pak = Pak {
             path: path.to_owned(),
             len,
-            file,
+            file: Some(file),
             version,
             checksum,
             header_flags,
@@ -268,10 +326,38 @@ impl Pak {
     }
 
     pub fn set_key(&mut self, key: [u8; 16]) -> Result<()> {
-        ensure!(self.header_flags & 3 != 0, "unencrypted pack headers are not supported");
+        ensure!(self.has_encrypted_header(), "the pack header is not encrypted");
         let (iv, src) = self.header_cipher_src()?;
         let hbf = Blowfish::new(&self.header_key(&key));
-        let mut d = DecReader::new(src, Cipher::new(&hbf, iv));
+        let index = self.read_index(DecReader::new(src, Cipher::new(&hbf, iv)))?;
+        self.use_index(index);
+        self.key = Some(key);
+        self.bf = Some(Blowfish::new(&key));
+        Ok(())
+    }
+
+    pub fn has_encrypted_header(&self) -> bool {
+        self.header_flags & 3 != 0
+    }
+
+    /// List the files of a pack whose header needs no key.
+    pub fn read_plain_header(&mut self) -> Result<()> {
+        ensure!(!self.has_encrypted_header(), "the pack header is encrypted");
+        let src = self.header.get(self.header_iv_offset..).context("header truncated")?;
+        let index = self.read_index(DecReader::plain(src))?;
+        self.use_index(index);
+        Ok(())
+    }
+
+    fn use_index(&mut self, index: Index) {
+        self.gbx_headers_start = index.gbx_headers_start;
+        self.file_size = index.file_size;
+        self.flags = index.flags;
+        self.folders = index.folders;
+        self.files = index.files;
+    }
+
+    fn read_index(&self, mut d: DecReader<'_, '_>) -> Result<Index> {
         let mut md5 = [0u8; 16];
         d.read(&mut md5)?;
         let gbx_headers_start = d.u32()?;
@@ -299,7 +385,7 @@ impl Pak {
         }
         if folders.len() > 2 && folders[2].name.chars().count() > 4 {
             let utf16: Vec<u8> = folders[2].name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-            d.cipher().dummy_write(&utf16[4..8]);
+            d.dummy_write(&utf16[4..8]);
         }
         let nfiles = d.u32()? as usize;
         ensure!(nfiles < 1 << 22, "bad file count");
@@ -327,14 +413,7 @@ impl Pak {
                 flags,
             });
         }
-        self.gbx_headers_start = gbx_headers_start;
-        self.file_size = file_size;
-        self.flags = flags;
-        self.folders = folders;
-        self.files = files;
-        self.key = Some(key);
-        self.bf = Some(Blowfish::new(&key));
-        Ok(())
+        Ok(Index { gbx_headers_start, file_size, flags, folders, files })
     }
 
     pub fn folder_path(&self, folder: Option<usize>) -> String {
@@ -387,11 +466,12 @@ impl<'k> FileDecoder<'k> {
         let f = pak.files.get(i).with_context(|| {
             format!("file index {i} out of range for {} ({} files)", pak.path.display(), pak.files.len())
         })?;
+        let file = pak.file.as_ref().context("the pack is in a store")?;
         let at = pak.header_max_size as u64 + f.offset as u64;
         let (cipher, data_at) = if f.is_encrypted() {
             let bf = pak.bf.as_ref().context("pack key not set")?;
             let mut iv = [0u8; 8];
-            read_exact_at(&pak.file, &mut iv, at)?;
+            read_exact_at(file, &mut iv, at)?;
             (Some(Cipher::new(bf, u64::from_le_bytes(iv))), at + 8)
         } else {
             (None, at)
@@ -400,7 +480,7 @@ impl<'k> FileDecoder<'k> {
         ensure!(u64::from(f.compressed_size) <= available, "file {i} extends past end of pack");
         let len = (u64::from(f.compressed_size).div_ceil(8) * 8 + 8).min(available) as usize;
         let mut buf = vec![0u8; len];
-        let n = read_up_to(&pak.file, &mut buf, data_at)?;
+        let n = read_up_to(file, &mut buf, data_at)?;
         buf.truncate(n);
         Ok(FileDecoder {
             src: std::rc::Rc::new(buf),
@@ -495,6 +575,12 @@ fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
 #[cfg(windows)]
 fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+}
+
+/// Browsers read from a [`crate::store`], never from packs.
+#[cfg(not(any(unix, windows)))]
+fn read_at(_: &File, _: &mut [u8], _: u64) -> std::io::Result<usize> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {

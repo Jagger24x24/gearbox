@@ -1,12 +1,19 @@
+use gearbox_platform::fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use gearbox_gbx::map::{OutsideFile, OutsideFiles};
+
 use crate::packs::PackSet;
 use crate::pak::Pak;
 
 pub const NOT_FOUND: &str = "Trackmania not found. Run: gearbox setup --game <path to Trackmania>";
+
+/// Trackmania's number on Steam, which names its Proton folder.
+const STEAM_APP: &str = "2225070";
 
 const INSTALLS: [&str; 8] = [
     "Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Trackmania",
@@ -56,6 +63,9 @@ impl Game {
     }
 
     pub fn at(path: &Path, origin: Origin) -> Result<Game> {
+        if crate::store::Store::is_in(path) {
+            return Ok(Game { packs: fs::canonicalize(path)?, origin });
+        }
         let Some(packs) = packs_dir(path) else {
             bail!(
                 "{}: no Stadium.pak there or in its Packs folder; pass the Trackmania folder or its Packs folder",
@@ -69,7 +79,7 @@ impl Game {
             "{}: does not open with the Stadium key; is it a Trackmania 2020 install?",
             stadium.display()
         );
-        Ok(Game { packs: std::fs::canonicalize(&packs)?, origin })
+        Ok(Game { packs: fs::canonicalize(&packs)?, origin })
     }
 
     pub fn open(&self) -> Result<PackSet> {
@@ -84,37 +94,189 @@ impl Game {
 }
 
 pub fn config_file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("gearbox").join("config.json"))
+    Some(gearbox_platform::dirs::config_dir()?.join("gearbox").join("config.json"))
 }
 
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("gearbox")
+    gearbox_platform::dirs::cache_dir().unwrap_or_else(gearbox_platform::dirs::temp_dir).join("gearbox")
 }
 
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("gearbox")
+    gearbox_platform::dirs::data_dir().unwrap_or_else(gearbox_platform::dirs::temp_dir).join("gearbox")
 }
 
 pub fn maps_dirs(game: Option<&Game>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> =
-        dirs::document_dir().map(|d| d.join("Trackmania").join("Maps")).into_iter().collect();
-    if let Some(drive) = game.and_then(|g| {
-        g.packs.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("drive_c")))
-    }) {
-        let users = list(&drive.join("users"));
-        for user in users {
+    let mut found: Vec<PathBuf> = gearbox_platform::dirs::document_dir()
+        .map(|d| d.join("Trackmania").join("Maps"))
+        .into_iter()
+        .collect();
+    if let Some(drive) = game.and_then(|g| windows_drive(&g.packs)) {
+        for user in list(&drive.join("users")) {
             for docs in ["Documents", "My Documents"] {
-                dirs.push(user.join(docs).join("Trackmania").join("Maps"));
+                found.push(user.join(docs).join("Trackmania").join("Maps"));
             }
         }
     }
-    dirs.retain(|d| d.is_dir());
-    dirs.dedup();
-    dirs
+    // Wine links "My Documents" to "Documents", so compare the real folders.
+    let mut maps = Vec::new();
+    for dir in found.iter().filter_map(|dir| fs::canonicalize(dir).ok()) {
+        if fs::is_dir(&dir) && !maps.contains(&dir) {
+            maps.push(dir);
+        }
+    }
+    maps
+}
+
+/// Openplanet's folder for the user's plugins, and the one with its own files, if it is installed.
+pub fn openplanet_dirs(game: &Game) -> Option<(PathBuf, PathBuf)> {
+    let own_files = game.packs.parent()?.join("Openplanet");
+    let users = windows_drive(&game.packs).map(|drive| list(&drive.join("users"))).unwrap_or_default();
+    let mut folders =
+        users.into_iter().chain(gearbox_platform::dirs::home_dir()).map(|user| user.join("OpenplanetNext"));
+    let folder = folders.find(|folder| fs::is_file(folder.join("OpenplanetNext.json")))?;
+    fs::is_dir(&own_files).then_some((folder, own_files))
+}
+
+/// The folder where the game keeps its downloads.
+pub fn downloads_dir(packs: &Path) -> Option<PathBuf> {
+    let program_data = match windows_drive(packs) {
+        Some(drive) => drive.join("ProgramData"),
+        None => PathBuf::from(std::env::var_os("ProgramData")?),
+    };
+    Some(program_data.join("Trackmania"))
+}
+
+/// The folder of the game's downloads, and the index of them.
+fn downloads(packs: &Path) -> Option<(PathBuf, String)> {
+    let folder = downloads_dir(packs)?;
+    let index = fs::read(folder.join("checksum.txt")).ok()?;
+    Some((folder, String::from_utf8_lossy(&index).into_owned()))
+}
+
+/// The video the game last showed behind its home screen, which it downloads every season.
+pub fn menu_video(game: &Game) -> Option<PathBuf> {
+    let (folder, index) = downloads(&game.packs)?;
+    let file = folder.join(newest_video(&index)?.replace('\\', "/"));
+    fs::is_file(&file).then_some(file)
+}
+
+/// A file the game downloaded, by its checksum.
+pub fn download(game: &Game, checksum: &[u8]) -> Option<PathBuf> {
+    find_download(&downloads(&game.packs)?, checksum)
+}
+
+fn find_download((folder, index): &(PathBuf, String), checksum: &[u8]) -> Option<PathBuf> {
+    let name = in_letters(checksum);
+    let mut files = index.split("<packdesc>").filter_map(|entry| field(entry, "file"));
+    let file = folder.join(files.find(|file| file.contains(&name))?.replace('\\', "/"));
+    fs::is_file(&file).then_some(file)
+}
+
+fn in_letters(checksum: &[u8]) -> String {
+    checksum.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+/// Where Gearbox keeps a picture that it downloaded itself.
+pub fn sign_picture(checksum: &[u8; 32]) -> PathBuf {
+    data_dir().join("signs").join(in_letters(checksum))
+}
+
+/// The pictures of a map that the game or Gearbox downloaded, by the paths that the map knows them by.
+pub fn downloaded_pictures(packs: &Path, files: &OutsideFiles) -> HashMap<String, PathBuf> {
+    let downloads = downloads(packs);
+    let found = |(path, OutsideFile { checksum, .. }): (&String, &OutsideFile)| {
+        let of_game = downloads.as_ref().and_then(|downloads| find_download(downloads, checksum));
+        let file = of_game.or_else(|| Some(sign_picture(checksum)).filter(|file| fs::is_file(file)))?;
+        Some((path.clone(), file))
+    };
+    files.iter().filter_map(found).collect()
+}
+
+/// A picture that the game downloaded for the signs and roads of its tracks.
+#[derive(Clone, Debug)]
+pub struct LivePicture {
+    pub file: PathBuf,
+    pub size: [u32; 2],
+    /// When it was put on the servers, in seconds since 1970.
+    pub sent: u64,
+}
+
+/// The downloaded signs of the game with these packs.
+pub fn live_pictures(packs: &Path) -> Vec<LivePicture> {
+    let Some((folder, index)) = downloads(packs) else { return Vec::new() };
+    let picture = |(file, sent): (&str, u64)| {
+        let file = folder.join(file.replace('\\', "/"));
+        Some(LivePicture { size: dds_size(&file)?, file, sent })
+    };
+    live_signs(&index).filter_map(picture).collect()
+}
+
+fn live_signs(index: &str) -> impl Iterator<Item = (&str, u64)> {
+    index.split("<packdesc>").filter_map(|entry| {
+        let url = field(entry, "url").filter(|url| url.contains("/media/image/live-api/"))?;
+        let sent = url.rsplit_once("?timestamp=")?.1.strip_suffix(".dds")?;
+        Some((field(entry, "file")?, sent.parse().ok()?))
+    })
+}
+
+fn dds_size(file: &Path) -> Option<[u32; 2]> {
+    use std::io::Read;
+    let mut start = [0; 20];
+    fs::File::open(file).ok()?.read_exact(&mut start).ok()?;
+    let number = |at: usize| u32::from_le_bytes([start[at], start[at + 1], start[at + 2], start[at + 3]]);
+    start.starts_with(b"DDS ").then(|| [number(16), number(12)])
+}
+
+/// The pictures the game downloaded for its loading screen. Some are of clubs, in other shapes.
+pub fn tracks_of_the_day(game: &Game) -> Vec<PathBuf> {
+    let Some((folder, index)) = downloads(&game.packs) else { return Vec::new() };
+    let files = track_pictures(&index).map(|file| folder.join(file.replace('\\', "/")));
+    files.filter(|file| fs::is_file(file)).collect()
+}
+
+fn track_pictures(index: &str) -> impl Iterator<Item = &str> {
+    let is_track = |url: &str| url.contains("/media/image/live-api/") && url.ends_with("/original.jpg");
+    index
+        .split("<packdesc>")
+        .filter(move |entry| field(entry, "url").is_some_and(is_track))
+        .filter_map(|entry| field(entry, "file"))
+}
+
+/// A value of an entry in the index of downloads.
+fn field<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
+    let (_, value) = entry.split_once(&format!("<{name}>"))?;
+    Some(value.split_once("</")?.0)
+}
+
+/// The file of the last used menu video, in the game's index of downloads.
+fn newest_video(index: &str) -> Option<&str> {
+    let used = |entry: &str| {
+        // As day/month/year hour:minute.
+        let mut numbers =
+            field(entry, "lastuse")?.split(['/', ' ', ':']).map(|number| number.parse::<u32>().ok());
+        let [day, month, year, hour, minute] = std::array::from_fn(|_| numbers.next().flatten());
+        Some([year?, month?, day?, hour?, minute?])
+    };
+    index
+        .split("<packdesc>")
+        .filter(|entry| entry.contains("/media/video/live-api/"))
+        .max_by_key(|entry| used(entry))
+        .and_then(|entry| field(entry, "file"))
+}
+
+/// The Wine drive the game runs in: around the game, or beside it in Steam's Proton folder.
+fn windows_drive(packs: &Path) -> Option<PathBuf> {
+    let named =
+        |name: &str| packs.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    if let Some(drive) = named("drive_c") {
+        return Some(drive.to_path_buf());
+    }
+    let drive = named("steamapps")?.join("compatdata").join(STEAM_APP).join("pfx/drive_c");
+    fs::is_dir(&drive).then_some(drive)
 }
 
 pub fn read_config(file: &Path) -> Result<Option<PathBuf>> {
-    let text = match std::fs::read_to_string(file) {
+    let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
@@ -126,11 +288,12 @@ pub fn read_config(file: &Path) -> Result<Option<PathBuf>> {
 
 pub fn write_config(file: &Path, packs: &Path) -> Result<()> {
     let dir = file.parent().context("configuration file has no folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let text = serde_json::to_string_pretty(&Config { game: packs.to_path_buf() })? + "\n";
     publish(file, text.as_bytes()).with_context(|| format!("writing {}", file.display()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn publish(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = file.parent().unwrap_or(Path::new("."));
@@ -140,8 +303,14 @@ pub(crate) fn publish(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Files in a browser are replaced in one go.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn publish(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::write(file, bytes)
+}
+
 pub fn detect() -> Option<Game> {
-    let home = dirs::home_dir()?;
+    let home = gearbox_platform::dirs::home_dir()?;
     let drives: Vec<PathBuf> = ["C:\\", "D:\\", "E:\\"].into_iter().map(PathBuf::from).collect();
     candidates(Os::current(), &home, &drives).into_iter().find_map(|c| Game::at(&c, Origin::Detected).ok())
 }
@@ -228,7 +397,7 @@ fn windows_installs(drive: &Path) -> Vec<PathBuf> {
 
 fn steam_installs(steam: &Path) -> Vec<PathBuf> {
     let mut libraries = vec![steam.to_path_buf()];
-    if let Ok(text) = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")) {
+    if let Ok(text) = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")) {
         libraries.extend(text.lines().filter_map(vdf_path));
     }
     libraries.iter().map(|l| l.join("steamapps").join("common").join("Trackmania")).collect()
@@ -244,14 +413,14 @@ fn epic_install(manifest: &Path) -> Option<PathBuf> {
     if !manifest.extension().is_some_and(|e| e.eq_ignore_ascii_case("item")) {
         return None;
     }
-    let item: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    let item: serde_json::Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
     let at = item.get("InstallLocation")?.as_str()?;
     at.to_lowercase().contains("trackmania").then(|| PathBuf::from(at))
 }
 
 fn find_drives(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     for entry in list(dir) {
-        if !entry.is_dir() {
+        if !fs::is_dir(&entry) {
             continue;
         }
         if entry.file_name().is_some_and(|n| n.eq_ignore_ascii_case("drive_c")) {
@@ -264,7 +433,7 @@ fn find_drives(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 
 fn list(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> =
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     entries.sort();
     entries
 }
@@ -274,11 +443,14 @@ fn child(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 pub fn packs_dir(path: &Path) -> Option<PathBuf> {
-    if child(path, "Stadium.pak").is_some_and(|p| p.is_file()) {
+    if crate::store::Store::is_in(path) {
+        return Some(path.to_path_buf());
+    }
+    if child(path, "Stadium.pak").is_some_and(|p| fs::is_file(&p)) {
         return Some(path.to_path_buf());
     }
     let packs = child(path, "Packs")?;
-    child(&packs, "Stadium.pak").is_some_and(|p| p.is_file()).then_some(packs)
+    child(&packs, "Stadium.pak").is_some_and(|p| fs::is_file(&p)).then_some(packs)
 }
 
 #[cfg(test)]
@@ -363,6 +535,52 @@ mod tests {
         assert!(found.contains(
             &drive.path().join("Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Trackmania")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maps_come_once_from_the_proton_folder_of_a_steam_game() {
+        let library = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(library.path()).unwrap();
+        let user = "steamapps/compatdata/2225070/pfx/drive_c/users/steamuser";
+        let maps = root.join(user).join("Documents/Trackmania/Maps");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::os::unix::fs::symlink("Documents", root.join(user).join("My Documents")).unwrap();
+        let packs = root.join("steamapps/common/Trackmania/Packs");
+        let found = maps_dirs(Some(&Game { packs, origin: Origin::Given }));
+        assert_eq!(found.iter().filter(|dir| dir.starts_with(&root)).collect::<Vec<_>>(), [&maps]);
+    }
+
+    #[test]
+    fn the_menu_video_is_the_one_used_last() {
+        let entry = |file: &str, kind: &str, used: &str| {
+            format!(
+                "<packdesc><file>Cache\\{file}</file><url>https://host/media/{kind}/live-api/x</url>\
+                 <lastuse>{used}</lastuse></packdesc>"
+            )
+        };
+        let index = [
+            entry("spring.webm", "video", "30/04/2026 23:59"),
+            entry("fall.webm", "video", "01/10/2026 06:41"),
+            entry("news.jpg", "image", "22/12/2026 06:41"),
+        ]
+        .concat();
+        assert_eq!(newest_video(&index), Some("Cache\\fall.webm"));
+        assert_eq!(newest_video(""), None);
+    }
+
+    #[test]
+    fn the_loading_pictures_are_the_tracks_of_the_day() {
+        let entry = |file: &str, url: &str| {
+            format!("<packdesc><file>Cache\\{file}</file><url>https://host/{url}</url></packdesc>")
+        };
+        let index = [
+            entry("track.jpg", "media/image/live-api/1/original.jpg"),
+            entry("club.png", "media/image/live-api/2/png/large.png?timestamp=3.png"),
+            entry("map.jpg", "maps/4/thumbnail.jpg"),
+        ]
+        .concat();
+        assert_eq!(track_pictures(&index).collect::<Vec<_>>(), ["Cache\\track.jpg"]);
     }
 
     #[test]

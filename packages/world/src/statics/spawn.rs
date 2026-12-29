@@ -78,6 +78,7 @@ pub fn block_pose(
 ) -> Result<[u32; 12]> {
     let mut model = block.clone();
     let mut custom = None;
+    let mut environment = super::packs::environment(map).map_err(anyhow::Error::msg)?;
     if let Some(name) = block.name.strip_suffix("_CustomBlock") {
         let file = map.embedded.item_file(name)?;
         let mobil = [
@@ -85,14 +86,22 @@ pub fn block_pose(
             block.variant as usize,
             block.sub_variant as usize,
         ];
-        let (name, pose) = gearbox_packs::spawn::block_item_waypoint(&file.data, block.is_ground(), mobil)?;
-        model.name = name;
-        custom = pose;
+        (model.name, environment, custom) =
+            gearbox_packs::spawn::block_item_waypoint(&file.data, block.is_ground(), mobil)?;
     }
     let paths = assets.block_paths(&model.name);
-    let path = paths.first().with_context(|| format!("waypoint block {} absent from assets", model.name))?;
-    let block_geometry =
-        geometry.geometry(&BlockKey::of(&model)).context("waypoint block placement metadata absent")?;
+    // Environments share block names, but not the blocks.
+    let own = paths.iter().find(|path| path.starts_with(&format!("{environment}\\")));
+    let path =
+        own.or(paths.first()).with_context(|| format!("waypoint block {} absent from assets", model.name))?;
+    let block_geometry = geometry.geometry(&BlockKey::of(&model)).with_context(|| {
+        format!(
+            "waypoint block {} (ground {}, variant {}) has no placement metadata",
+            model.name,
+            model.is_ground(),
+            gearbox_gbx::map::block_variant(model.flags)
+        )
+    })?;
     let local = match custom {
         Some(pose) => pose_transform(pose),
         None => {

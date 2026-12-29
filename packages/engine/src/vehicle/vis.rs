@@ -249,9 +249,6 @@ fn status(vehicle: &Vehicle, tuning: &Tuning, tick: u32, visual: &mut VisualStat
     visual.slow_motion = if power >= 1.0 { 0 } else { 1 + !(power >= tuning.level_power_base) as u8 };
     flags.set(Flags::RESERVED_EFFECT, false);
     visual.state_sequence = vehicle.state_sequence;
-    if tuning.model_kind == 6 {
-        todo!("visual state of model 6");
-    }
     flags.set(
         Flags::ANGULAR_HOLD,
         vehicle.angular_control_hold_time != 0 && vehicle.angular_control_hold_time.wrapping_add(300) <= tick,

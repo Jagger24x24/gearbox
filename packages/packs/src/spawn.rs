@@ -5,7 +5,8 @@ mod crystal;
 use crate::{
     blockinfo::{self, VariantKind},
     nodes,
-    prefab::Ctx,
+    placement::compose_iso,
+    prefab::{Ctx, Model, NodeLink, Prefab},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +82,10 @@ pub(crate) fn waypoint_tag(kind: u32) -> Option<String> {
     Some(tag.into())
 }
 
+const SPAWN_MODEL: u32 = 0x0917_a000;
+const PREFAB: u32 = 0x0914_5000;
+const ITEM_MODEL: u32 = 0x2e00_2000;
+
 const DECORATION_ITEM: i32 = 1;
 const SPOT_ITEM: i32 = 5;
 
@@ -118,7 +123,7 @@ pub(crate) fn item_waypoint_type(buf: &[u8], layout: &nodes::Layout) -> Result<u
 fn item_waypoint(file: &[u8]) -> Result<[u32; 12]> {
     let buf = crate::embedded::plain_gbx(file)?;
     let layout = nodes::layout(&buf)?;
-    let models: Vec<_> = layout.nodes.iter().filter(|n| n.class_id == 0x0917_a000).collect();
+    let models: Vec<_> = layout.nodes.iter().filter(|n| n.class_id == SPAWN_MODEL).collect();
     if models.is_empty() && layout.head.class_id == 0x2e00_2000 {
         item_waypoint_type(&buf, &layout)?;
         let common: Vec<_> = layout.nodes.iter().filter(|n| n.class_id == 0x2e02_7000).collect();
@@ -166,14 +171,58 @@ fn item_waypoint(file: &[u8]) -> Result<[u32; 12]> {
     for x in &mut pose {
         *x = r.u32()?;
     }
-    Ok(pose)
+    if layout.head.class_id != ITEM_MODEL {
+        return Ok(pose);
+    }
+    let Some(frame) = spawn_frame_in_item(&Ctx { buf: &buf, layout: &layout, path: "" })? else {
+        return Ok(pose);
+    };
+    let pose = pose.map(f32::from_bits);
+    let pose = (std::array::from_fn(|i| pose[i]), std::array::from_fn(|i| pose[i + 9]));
+    let (rotation, position) = compose_iso(pose, frame);
+    Ok(std::array::from_fn(|i| if i < 9 { rotation[i] } else { position[i - 9] }.to_bits()))
 }
 
+type Frame = ([f32; 9], [f32; 3]);
+
+/// Where the prefabs inside an item place its spawn model.
+fn spawn_frame_in_item(ctx: &Ctx) -> Result<Option<Frame>> {
+    let mut end = 0;
+    for node in ctx.layout.nodes.iter().filter(|node| node.class_id == PREFAB && node.index != 0) {
+        if node.start < end {
+            continue;
+        }
+        let mut r = Reader::new(ctx.buf);
+        r.skip(node.start)?;
+        let prefab = ctx.prefab(&mut r)?;
+        end = r.pos();
+        if let Some(frame) = spawn_frame(&prefab) {
+            return Ok(Some(frame));
+        }
+    }
+    Ok(None)
+}
+
+fn spawn_frame(prefab: &Prefab) -> Option<Frame> {
+    prefab.ents.iter().find_map(|ent| {
+        let [x, y, z, w] = ent.rotation;
+        let frame = (crate::reader_math::quat_matrix([w, x, y, z]), ent.position);
+        match &ent.model {
+            NodeLink::Inline(Model::Other(SPAWN_MODEL)) => Some(frame),
+            NodeLink::Inline(Model::Prefab(child)) => {
+                spawn_frame(child).map(|inner| compose_iso(inner, frame))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The block a custom block replaces, its environment, and the spawn if the custom block moves it.
 pub fn block_item_waypoint(
     file: &[u8],
     ground: bool,
     mobil: [usize; 3],
-) -> Result<(String, Option<[u32; 12]>)> {
+) -> Result<(String, &'static str, Option<[u32; 12]>)> {
     let buf = crate::embedded::plain_gbx(file)?;
     let layout = nodes::layout(&buf)?;
     let node = layout
@@ -183,7 +232,8 @@ pub fn block_item_waypoint(
         .context("custom block has no block-item model")?;
     let ctx = Ctx { buf: &buf, layout: &layout, path: "" };
     let block = crate::custom_block::read(&ctx, node.start)?;
-    ensure!(block.collection == 26, "custom block archetype collection {}", block.collection);
+    let environment = crate::packs::environment(Some(&block.collection.to_string()))
+        .with_context(|| format!("custom block archetype collection {}", block.collection))?;
     let custom = block.mobils.iter().find(|custom| {
         let (is_ground, variant, group, sub) = crate::custom_block::mobil_key(custom.id);
         is_ground == ground && [variant, group, sub] == mobil
@@ -195,5 +245,5 @@ pub fn block_item_waypoint(
         },
         None => None,
     };
-    Ok((block.archetype, pose))
+    Ok((block.archetype, environment, pose))
 }

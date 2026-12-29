@@ -28,7 +28,12 @@ impl Factory for TypedFactory {
         "typed".into()
     }
     fn open(&self, setup: &Setup) -> Result<Box<dyn Engine>, Error> {
-        Ok(Box::new(self.session(&setup.map, setup.t0, setup.seed, setup.packs.as_deref())?))
+        let mut session = self.session(&setup.map, setup.t0, setup.seed, setup.packs.as_deref())?;
+        // The traces were recorded before the December 2026 game changed how a seed nudges the car.
+        for racer in &mut session.race.players {
+            racer.player.is_older_game = true;
+        }
+        Ok(Box::new(session))
     }
 }
 

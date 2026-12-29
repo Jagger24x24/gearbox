@@ -1,7 +1,6 @@
 mod app;
 mod background;
 mod bundle;
-mod camera;
 mod catalog;
 mod commands;
 mod compare;
@@ -32,7 +31,6 @@ mod theme;
 mod theme_icons;
 mod timeline;
 mod ui;
-mod visual;
 
 use std::path::PathBuf;
 
@@ -40,7 +38,8 @@ use anyhow::{Context as _, Result};
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 use app::Editor;
-use gfx::renderer::{Composite, Gpu, Renderer};
+use gearbox_render::{camera, visual};
+use gfx::renderer::{Composite, Renderer, metal_gpu};
 use options::Options;
 
 fn window_number(window: &gpui::Window) -> Option<isize> {
@@ -102,7 +101,7 @@ fn main() -> Result<()> {
         None => gearbox_packs::install::data_dir().join("editor"),
     };
     let composite = opts.composite.unwrap_or(Composite::Surface);
-    let gpu = Gpu::new()?;
+    let gpu = metal_gpu()?;
     eprintln!("gpu: {} (timestamps {}), composite {:?}", gpu.adapter, gpu.timestamps, composite);
     let mut renderer = Renderer::new(gpu, composite, theme::rgb8(theme::BG));
     renderer.pipelined = !opts.sync;

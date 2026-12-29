@@ -12,12 +12,13 @@ use crate::app::*;
 use crate::camera::{self, Car};
 use crate::doc::{self, GoalKind, PoseSpec, StartState};
 use crate::fmt::fmt_ms;
-use crate::gfx::renderer::{Output, View};
+use crate::gfx::renderer::Output;
 use crate::gizmo::{self, Gizmo, Handle};
 use crate::picker::{Picked, PlaceWhat, Purpose};
 use crate::scene::{RefRun, SceneInput};
 use crate::theme::{self, c};
 use crate::ui::widgets::*;
+use gearbox_render::renderer::View;
 
 fn ray_box(o: Vec3, d: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
     let inv = d.recip();
@@ -860,6 +861,7 @@ impl Editor {
                 physics: self.show.physics,
                 surroundings: self.show.stadium,
                 view_proj: vp,
+                eye: self.camera.eye(),
                 car,
                 contacts: if self.show.contacts || self.show.physics {
                     self.contacts.as_ref().filter(|c| c.0 == self.cursor).map(|c| c.1)

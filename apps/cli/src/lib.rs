@@ -4,6 +4,7 @@ pub mod golden;
 pub mod probe;
 pub mod sandbox;
 pub mod setup;
+pub mod web;
 
 use std::path::PathBuf;
 

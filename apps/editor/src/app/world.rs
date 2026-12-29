@@ -105,7 +105,7 @@ impl Editor {
         self.scene.borrow_mut().visual = None;
         let bc = self.scene.borrow().renderer.gpu.bc;
         let (vpacks, vmap) = (self.game.packs.clone(), map.to_path_buf());
-        let task = off_thread(move || (crate::visual::load(&vpacks, &vmap, bc), vmap));
+        let task = off_thread(move || (crate::visual::load(&vpacks, &vmap, bc, Default::default()), vmap));
         let scene = self.scene.clone();
         cx.spawn(async move |this, cx| {
             let Ok((r, map)) = task.await else { return };

@@ -155,3 +155,55 @@ pub(crate) fn pipe_side_contact(ctx: &ForceCtx<'_>, index: usize, point: Vec3) -
 const BUMP: &[u8; 16384] = include_bytes!("bump.bin");
 const TILT_SIN: f32 = 0.99970144;
 const TILT_COS: f32 = -0.024432242;
+
+/// Shakes the wheels of the Canyon, Valley and Lagoon cars on rough ground: every few
+/// centimetres the ground is a little higher or lower.
+pub fn rough_ground(ctx: &mut ForceCtx<'_>) {
+    let speed = ctx.body.local_velocity().z;
+    let pose = ctx.body.state().pose();
+    for index in 0..ctx.geometry.wheels.len() {
+        let wheel = &ctx.vehicle.wheels[index];
+        let surface = wheel.material;
+        let material = ctx.geometry.material(surface);
+        if wheel.contact == 0 || material.roughness_size < super::common::EPS {
+            continue;
+        }
+        let definition = &ctx.geometry.wheels[index];
+        let place = (1.0 / material.roughness_size) * pose.transform_point(definition.anchor);
+        let bump = scatter([place.x as i32, place.y as i32 + index as i32, place.z as i32]);
+        if std::mem::replace(&mut ctx.vehicle.classic.wheels[index].bump, bump) == bump {
+            continue;
+        }
+        let height = (bump & 0xffff) as f32 / 65536.0 * material.bump_scale;
+        if height < material.bump_limit {
+            continue;
+        }
+        let force = super::common::clamp01(speed * material.roughness_by_speed) * height;
+        let point =
+            Vec3::new(definition.anchor.x, definition.anchor.y - definition.radius, definition.anchor.z);
+        crate::vehicle::classic_contacts::strike(
+            ctx,
+            &crate::vehicle::classic_contacts::Hit {
+                kind: crate::vehicle::absorb::ContactKind::Side,
+                material: surface,
+                point,
+                normal: Vec3::new(0.0, 1.0, 0.0),
+                velocity: Vec3::new(0.0, -force, 0.0),
+                wheel: Some(index),
+                direct: false,
+            },
+        );
+    }
+}
+
+/// An even spread of numbers over the ground that is the same every time.
+fn scatter(place: [i32; 3]) -> u32 {
+    const STEP: u32 = 1540483477;
+    let mut hash = 12;
+    for value in place {
+        let mixed = STEP.wrapping_mul(value as u32);
+        hash = STEP.wrapping_mul(mixed ^ mixed >> 24) ^ STEP.wrapping_mul(hash);
+    }
+    let mixed = STEP.wrapping_mul(hash ^ hash >> 13);
+    mixed ^ mixed >> 15
+}

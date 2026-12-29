@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use serde::Serialize;
 
-use super::{CLASS_WAYPOINT, Waypoint, node, waypoint_property};
+use super::{CLASS_WAYPOINT, OutsideFile, OutsideFiles, Waypoint, node, waypoint_property};
 use crate::reader::{NodeRef, Reader};
 
 const CLASS_BLOCK_SKIN: u32 = 0x0305_9000;
@@ -19,6 +19,7 @@ pub struct Block {
     pub waypoint: Option<Waypoint>,
     pub free: Option<([f32; 3], [f32; 3])>,
     pub skin: Option<Vec<String>>,
+    pub color: super::MapColor,
 }
 
 pub fn block_variant(flags: u32) -> u8 {
@@ -37,7 +38,7 @@ impl Block {
     }
 }
 
-pub(super) fn read(r: &mut Reader) -> Result<Vec<Block>> {
+pub(super) fn read(r: &mut Reader, files: &mut OutsideFiles) -> Result<Vec<Block>> {
     let n = r.count(12)?;
     let mut out = Vec::with_capacity(n);
     let mut skins: std::collections::HashMap<i32, Vec<String>> = std::collections::HashMap::new();
@@ -62,7 +63,7 @@ pub(super) fn read(r: &mut Reader) -> Result<Vec<Block>> {
                         "expected node 0x{CLASS_BLOCK_SKIN:08X}, got 0x{class:08X}"
                     );
                     let mut strings = Vec::new();
-                    block_skin(r, &mut strings)?;
+                    block_skin(r, &mut strings, files)?;
                     skins.insert(index, strings.clone());
                     Some(strings)
                 }
@@ -100,12 +101,13 @@ pub(super) fn read(r: &mut Reader) -> Result<Vec<Block>> {
             waypoint,
             free: None,
             skin,
+            color: Default::default(),
         });
     }
     Ok(out)
 }
 
-fn block_skin(r: &mut Reader, out: &mut Vec<String>) -> Result<()> {
+fn block_skin(r: &mut Reader, out: &mut Vec<String>, files: &mut OutsideFiles) -> Result<()> {
     r.chunks("CGameCtnBlockSkin", |r, id, _| {
         match id {
             0x0305_9000 => {
@@ -114,19 +116,28 @@ fn block_skin(r: &mut Reader, out: &mut Vec<String>) -> Result<()> {
             }
             0x0305_9001 => {
                 out.push(r.string()?);
-                out.push(r.pack_desc()?);
+                out.push(picture(r, files)?);
             }
             0x0305_9002 => {
                 out.push(r.string()?);
-                out.push(r.pack_desc()?);
-                out.push(r.pack_desc()?);
+                out.push(picture(r, files)?);
+                out.push(picture(r, files)?);
             }
             0x0305_9003 => {
                 r.u32()?;
-                out.push(r.pack_desc()?);
+                out.push(picture(r, files)?);
             }
             _ => return Ok(false),
         }
         Ok(true)
     })
+}
+
+/// The path of a picture, whose checksum and address are kept.
+pub(super) fn picture(r: &mut Reader, files: &mut OutsideFiles) -> Result<String> {
+    let (path, checksum, url) = r.pack_file()?;
+    if let Some(checksum) = checksum.filter(|checksum| *checksum != [0; 32]) {
+        files.insert(path.clone(), OutsideFile { checksum, url });
+    }
+    Ok(path)
 }

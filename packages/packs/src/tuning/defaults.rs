@@ -3,6 +3,7 @@ use gearbox_engine::{Curve, Key, Vec3, water::drag::FluidTuning};
 
 pub(super) fn constructed() -> (Tuning, FluidTuning) {
     let tuning = Tuning {
+        classic: Default::default(),
         transform_suspension_length: 0.0,
         transform_height_offset: 0.0,
         effect_thrust: 1.5,
@@ -197,6 +198,12 @@ pub(super) fn constructed() -> (Tuning, FluidTuning) {
         special_grip_lateral_scale: 1.0,
         special_material_enabled: 0,
         fragility_delay_ms: 0,
+        brake_fade_enabled: 0,
+        brake_fade_minimum_ms: 100,
+        brake_fade_cooling: 1.0,
+        brake_fade_maximum_ms: 1500,
+        brake_fade_by_time: Curve::default(),
+        brake_fade_by_speed: Curve::default(),
         fallback_mass: 1500.0,
         hover_side_enabled: 0,
         hover_side_speed_reach: 0.25,

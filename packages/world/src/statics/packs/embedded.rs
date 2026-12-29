@@ -1,5 +1,8 @@
 use super::environment;
-use gearbox_packs::{assets::Assets, catalog::custom_block_name};
+use gearbox_packs::{
+    assets::{Assets, BlockLookup},
+    catalog::{custom_block_name, names_custom_block},
+};
 
 pub fn add_map_items(
     assets: &mut Assets,
@@ -7,10 +10,23 @@ pub fn add_map_items(
     packs: &gearbox_packs::packs::PackSet,
 ) -> Vec<String> {
     let mut errors = add_embedded_items(assets, map, packs);
+    leave_out_removed_blocks(assets, map);
     if let Err(error) = add_block_triggers(assets, map, packs) {
         errors.push(format!("block triggers: {error:#}"));
     }
     errors
+}
+
+/// The game doesn't place blocks that it no longer has.
+fn leave_out_removed_blocks(assets: &mut Assets, map: &gearbox_gbx::Map) {
+    let Ok(env) = environment(map) else { return };
+    for block in map.blocks.iter().chain(&map.baked_blocks) {
+        let is_removed = !names_custom_block(&block.name)
+            && matches!(assets.block_in(&block.name, env), BlockLookup::Missing);
+        if is_removed {
+            assets.index.custom_blocks.insert(block.name.to_ascii_lowercase(), None);
+        }
+    }
 }
 
 fn add_embedded_items(

@@ -12,6 +12,8 @@ pub struct SurfaceMaterial {
     pub lateral_drag: f32,
     pub lateral_thrust: f32,
     pub yaw_drag: f32,
+    pub coast_drag_scale: f32,
+    pub brakes_fade: u32,
     pub gripping: u32,
     pub immersion_brake_drain: f32,
     pub steering_rate: f32,
@@ -28,6 +30,11 @@ pub struct SurfaceMaterial {
     pub steering_by_speed: crate::Curve,
     pub grip_by_immersion: crate::Curve,
     pub thrust_by_alignment: crate::Curve,
+    pub dirty_thrust_by_wheels: crate::Curve,
+    pub dirty_delay_by_wheels: crate::Curve,
+    /// How large the bumps of rough ground are, and how much deeper they get with speed.
+    pub roughness_size: f32,
+    pub roughness_by_speed: f32,
     pub bump_speed_period: f32,
     pub bump_amplitude_scale: f32,
 }

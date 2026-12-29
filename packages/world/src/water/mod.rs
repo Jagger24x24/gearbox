@@ -118,7 +118,7 @@ pub fn build(map: &gearbox_gbx::Map, assets: &MapAssets<'_>) -> Result<Water> {
             usize::from(gearbox_gbx::map::block_variant(block.flags)),
         );
         if !cache.contains_key(&cache_key) {
-            let bytes = assets.packs.read_path(&asset.path)?;
+            let bytes = crate::statics::packs::read_block(map, assets.packs, &asset.path)?;
             let volumes =
                 gearbox_packs::map_model::water_volumes(&bytes, &asset.path, cache_key.1, cache_key.2)
                     .with_context(|| format!("water block {}", asset.path))?;

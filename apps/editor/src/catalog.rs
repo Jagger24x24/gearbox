@@ -1,18 +1,6 @@
+use gearbox_world::paths::collect_maps;
 pub use gearbox_world::paths::map_stem;
 use std::path::{Path, PathBuf};
-
-fn collect_maps(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() && depth > 0 {
-            collect_maps(&path, depth - 1, out);
-        } else if map_stem(&path).is_some() {
-            out.push(path);
-        }
-    }
-}
 
 pub fn test_maps() -> Option<&'static Path> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();

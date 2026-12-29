@@ -58,6 +58,14 @@ impl Default for Catalog {
     }
 }
 
+/// The environment that a block belongs to. A block that comes with the map belongs to the map's.
+fn environment_of<'a>(path: &'a str, map_environment: &'a str) -> &'a str {
+    match path.split('\\').next() {
+        Some(folder) if !folder.eq_ignore_ascii_case("Blocks") => folder,
+        _ => map_environment,
+    }
+}
+
 fn size_of(units: &[[i32; 3]]) -> [u32; 3] {
     std::array::from_fn(|k| units.iter().map(|u| (u[k] as u32).wrapping_add(1)).fold(1, u32::max))
 }
@@ -93,7 +101,7 @@ impl Catalog {
                     ground: Default::default(),
                     ground_offset: 0,
                     terrain: Default::default(),
-                    environment: block.path.split('\\').next().unwrap_or(env).to_string(),
+                    environment: environment_of(&block.path, env).to_string(),
                     units: variant.units.clone(),
                     size: size_of(&variant.units),
                     mobils,
@@ -133,7 +141,7 @@ impl Catalog {
             {
                 continue;
             }
-            let bytes = packs.read_path(&info.path)?;
+            let bytes = crate::statics::packs::read_block(map, packs, &info.path)?;
             let layout = gearbox_packs::nodes::layout(&bytes)?;
             let parsed = gearbox_packs::blockinfo::read_block_info(&bytes, &layout, &info.path)?;
             for variant in parsed.variants {
@@ -159,7 +167,7 @@ impl Catalog {
                         Default::default()
                     } else {
                         let zones = &self.zones;
-                        let env = info.path.split('\\').next().unwrap_or(env);
+                        let env = environment_of(&info.path, env);
                         std::rc::Rc::new(
                             columns
                                 .iter()

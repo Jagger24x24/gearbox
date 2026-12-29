@@ -3,6 +3,12 @@ use anyhow::{Context, Result, ensure};
 use gearbox_engine::{Curve, Key, vehicle::model::SurfaceMaterial};
 use gearbox_gbx::reader::{FACADE, Reader};
 
+/// The number that older files have for a list of surfaces.
+const OLDER_MATERIALS: u32 = 0x51982080;
+
+/// The car of Trackmania 2020 that is most like the ones from before it.
+pub const NEWER_CAR: &str = "CarRally";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aux {
     pub wheel_impact_max: f32,
@@ -42,6 +48,10 @@ fn curve(r: &mut Reader<'_>) -> Result<Curve> {
     Ok(Curve::new(flags, keys))
 }
 
+fn constant(value: f32) -> Curve {
+    Curve::new(0, vec![Key { x: 0.0, y: value }])
+}
+
 pub fn selection(packs: &PackSet, car: &str) -> Result<(String, String)> {
     let own = format!("Vehicles/Items/Cars/{car}.Item.Gbx");
     let b = packs.read_path(&own)?;
@@ -53,22 +63,42 @@ pub fn selection(packs: &PackSet, car: &str) -> Result<(String, String)> {
 pub(crate) fn selection_at(ctx: &crate::prefab::Ctx<'_>, start: usize) -> Result<(String, String)> {
     let mut r = Reader::new(ctx.buf);
     r.skip(start)?;
-    ensure!(r.u32()? == 0x2e01c000 && r.u32()? == 3, "unsupported VehicleStruct version");
+    ensure!(r.u32()? == 0x2e01c000, "expected a VehicleStruct");
+    let version = r.u32()?;
+    ensure!(matches!(version, 0 | 3), "unsupported VehicleStruct version {version}");
     let model = r.u32()?;
     let visual = r.u32()?;
-    ensure!(r.u32()? == 0 && r.u32()? == 0 && r.u32()? == FACADE, "unsupported VehicleStruct extra objects");
+    if version == 3 {
+        ensure!(
+            r.u32()? == 0 && r.u32()? == 0 && r.u32()? == FACADE,
+            "unsupported VehicleStruct extra objects"
+        );
+    }
     Ok((
         ctx.layout.head.ref_path(ctx.path, model).context("vehicle physics reference")?,
         ctx.layout.head.ref_path(ctx.path, visual).context("vehicle visual reference")?,
     ))
 }
 
+fn shared_path_of(packs: &PackSet, visual: &str) -> Result<String> {
+    let b = packs.read_path(visual)?;
+    let mut r = chunk(&b, 0x090e7000, 0x090e7000)?;
+    r.skip(4)?;
+    head(&b)?.ref_path(visual, r.u32()?).context("shared visual reference")
+}
+
 pub fn load(packs: &PackSet, visual: &str, paths: &[Option<String>; 2]) -> Result<Aux> {
     let b = packs.read_path(visual)?;
     let h = head(&b)?;
     let mut r = chunk(&b, 0x090e7000, 0x090e7000)?;
-    ensure!(r.u32()? == 18, "unsupported visual model version");
-    let shared_path = h.ref_path(visual, r.u32()?).context("shared visual reference")?;
+    let version = r.u32()?;
+    ensure!(matches!(version, 9 | 18), "unsupported visual model version {version}");
+    // The shared values of cars from before Trackmania 2020 lack its newer surfaces.
+    let shared_path = if version == 18 {
+        h.ref_path(visual, r.u32()?).context("shared visual reference")?
+    } else {
+        shared_path_of(packs, &selection(packs, NEWER_CAR)?.1)?
+    };
     let mut r = chunk(&b, 0x090e7000, 0x090e7002)?;
     ensure!(r.u32()? == 5, "unsupported visual thresholds version");
     let wheel_impact_max = r.f32()?;
@@ -130,7 +160,10 @@ fn read_materials(b: &[u8]) -> Result<Vec<SurfaceMaterial>> {
 
 pub(crate) fn read_materials_body(r: &mut Reader<'_>) -> Result<Vec<SurfaceMaterial>> {
     ensure!(
-        r.u32()? == 0x01026000 && r.u32()? == 0x090f1000 && r.u32()? == 1 && r.u32()? == 10,
+        r.u32()? == 0x01026000
+            && matches!(r.u32()?, 0x090f1000 | OLDER_MATERIALS)
+            && r.u32()? == 1
+            && r.u32()? == 10,
         "material RefBuffer header"
     );
     let n = r.u32()?;
@@ -144,7 +177,9 @@ fn material(r: &mut Reader<'_>) -> Result<SurfaceMaterial> {
     ensure!(r.u32()? == 0x090f100f, "material scalar chunk");
     let bump_speed_period = r.f32()?;
     let bump_amplitude_scale = r.f32()?;
-    ensure!(r.u32()? == 0x090f1010 && r.u32()? == 14, "material v14 chunk");
+    ensure!(r.u32()? == 0x090f1010, "material chunk");
+    let version = r.u32()?;
+    ensure!(matches!(version, 7 | 14 | 16), "unsupported material version {version}");
     let speed_limit_scale = r.f32()?;
     let grip_scale = r.f32()?;
     let thrust_scale = r.f32()?;
@@ -152,7 +187,9 @@ fn material(r: &mut Reader<'_>) -> Result<SurfaceMaterial> {
     let index = r.u8()?;
     let bump_scale = r.f32()?;
     let bump_limit = r.f32()?;
-    r.skip(16)?;
+    let roughness_size = r.f32()?;
+    let roughness_by_speed = r.f32()?;
+    r.skip(8)?;
     let rolling_response = r.f32()?;
     let sliding_response = r.f32()?;
     let contact_response = r.f32()?;
@@ -161,19 +198,7 @@ fn material(r: &mut Reader<'_>) -> Result<SurfaceMaterial> {
     let bump_period_z = r.f32()?;
     let lateral_thrust = r.f32()?;
     let lateral_drag = r.f32()?;
-    let gripping = r.u32()?;
-    let thrust_by_speed = curve(r)?;
-    let steering_angle_by_speed = curve(r)?;
-    let steering_visual_rate = r.f32()?;
-    let steering_by_speed = curve(r)?;
-    let grip_by_immersion = curve(r)?;
-    let immersion_brake_drain = r.f32()?;
-    let steering_rate = r.f32()?;
-    let pivot_enabled = r.u32()?;
-    let thrust_by_alignment = curve(r)?;
-    let yaw_drag = r.f32()?;
-    ensure!(r.u32()? == FACADE, "material end");
-    Ok(SurfaceMaterial {
+    let mut material = SurfaceMaterial {
         speed_limit_scale,
         thrust_scale,
         brake_scale,
@@ -183,24 +208,51 @@ fn material(r: &mut Reader<'_>) -> Result<SurfaceMaterial> {
         contact_response,
         lateral_drag,
         lateral_thrust,
-        yaw_drag,
-        gripping,
-        immersion_brake_drain,
-        steering_rate,
-        steering_visual_rate,
-        pivot_enabled,
+        yaw_drag: 0.0,
+        coast_drag_scale: 1.0,
+        brakes_fade: 0,
+        gripping: 0,
+        immersion_brake_drain: 0.0,
+        steering_rate: 1.0,
+        steering_visual_rate: 0.0,
+        pivot_enabled: 1,
         bump_scale,
         bump_limit,
         bumps_enabled,
         bump_period_x,
         bump_period_z,
         index,
-        thrust_by_speed,
-        steering_angle_by_speed,
-        steering_by_speed,
-        grip_by_immersion,
-        thrust_by_alignment,
+        thrust_by_speed: constant(1.0),
+        steering_angle_by_speed: Curve::new(0, vec![Key { x: 0.0, y: 40.0 }, Key { x: 200.0, y: 25.0 }]),
+        steering_by_speed: constant(1.0),
+        grip_by_immersion: constant(1.0),
+        thrust_by_alignment: constant(0.0),
+        dirty_thrust_by_wheels: constant(1.0),
+        dirty_delay_by_wheels: constant(0.0),
+        roughness_size,
+        roughness_by_speed,
         bump_speed_period,
         bump_amplitude_scale,
-    })
+    };
+    if version > 7 {
+        material.gripping = r.u32()?;
+        material.thrust_by_speed = curve(r)?;
+        material.steering_angle_by_speed = curve(r)?;
+        material.steering_visual_rate = r.f32()?;
+        material.steering_by_speed = curve(r)?;
+        material.grip_by_immersion = curve(r)?;
+        material.immersion_brake_drain = r.f32()?;
+        material.steering_rate = r.f32()?;
+        material.pivot_enabled = r.u32()?;
+        material.thrust_by_alignment = curve(r)?;
+        material.yaw_drag = r.f32()?;
+    }
+    if version == 16 {
+        material.coast_drag_scale = r.f32()?;
+        material.dirty_thrust_by_wheels = curve(r)?;
+        material.dirty_delay_by_wheels = curve(r)?;
+        material.brakes_fade = r.u32()?;
+    }
+    ensure!(r.u32()? == FACADE, "material end");
+    Ok(material)
 }

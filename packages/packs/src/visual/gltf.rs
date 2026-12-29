@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::Result;
+use gearbox_platform::fs;
 use serde_json::{Value, json};
 use std::io::Cursor;
 
@@ -200,7 +201,7 @@ pub fn export(path: &std::path::Path, scene: &Scene, cache: &VisualCache) -> Res
     out.extend_from_slice(&(b.bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(&0x004e4942u32.to_le_bytes());
     out.extend_from_slice(&b.bytes);
-    std::fs::write(path, out)?;
+    fs::write(path, out)?;
     Ok(())
 }
 

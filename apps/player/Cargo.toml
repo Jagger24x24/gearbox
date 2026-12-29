@@ -1,0 +1,64 @@
+[package]
+name = "gearbox-player"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+description = "Load a map and drive it: the engine and the packs' models in a window"
+
+[dependencies]
+ab_glyph = "0.2"
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+gilrs = { version = "0.11", features = ["serde-serialize"] }
+glam = "0.34"
+imgui-sys = "0.12"
+pollster = "1"
+serde = { version = "1", features = ["derive"] }
+lyon_tessellation = "1"
+serde_json = "1"
+sha2 = "0.10"
+regex = "1"
+toml = "0.9"
+vp8-decoder = "0.1.3"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+winit = { version = "0.30", features = ["serde"] }
+gearbox-engine = { path = "../../packages/engine" }
+gearbox-platform = { path = "../../packages/platform", features = ["internet"] }
+gearbox-menus = { path = "../../packages/menus" }
+gearbox-gbx = { path = "../../packages/gbx" }
+gearbox-packs = { path = "../../packages/packs" }
+gearbox-render = { path = "../../packages/render" }
+gearbox-run = { path = "../../packages/run" }
+gearbox-script = { path = "../../packages/script" }
+gearbox-world = { path = "../../packages/world" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+lewton = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gearbox-lan = { path = "../../packages/lan" }
+cpal = "0.18"
+ureq = "3"
+wgpu = { version = "31", default-features = false, features = ["dx12", "metal", "vulkan"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["OffscreenCanvas"] }
+gearbox-browser-c = { path = "../../packages/browser-c" }
+wgpu = { version = "31", default-features = false, features = ["webgpu"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

@@ -34,7 +34,7 @@ pub fn forces(ctx: &mut ForceCtx<'_>) {
     let steer = ctx.vehicle.steer_angle(ctx.tuning, ctx.local_velocity);
     let (surface, factors, any) = adhesion::surface_adhesion(ctx, &mut grip_slope, &mut thrust_slope);
     surface::drain_meter(ctx, &surface);
-    drag::brake_and_drag(ctx, drive_blend);
+    drag::brake_and_drag(ctx, drive_blend, surface.coast_drag);
     let mut any_slip = false;
     for index in 0..ctx.geometry.wheels.len() {
         if grip_force(ctx, index, grip_slope, factors, steer) {
@@ -49,7 +49,7 @@ pub fn forces(ctx: &mut ForceCtx<'_>) {
     select_direction(ctx, speed);
     let capacity = surface.grip * factors.grip;
     for index in 0..ctx.geometry.wheels.len() {
-        steering_force(ctx, index, speed, capacity);
+        steering_force(ctx, index, speed, capacity, factors.steering);
     }
     let thrust = engine_thrust(ctx, &surface, factors, capacity);
     braking_thrust(ctx, &surface, thrust, any_slip, thrust_slope);
@@ -154,7 +154,13 @@ fn grip_force(
     slipping
 }
 
-fn steering_force(ctx: &mut ForceCtx<'_>, index: usize, speed: f32, grip_capacity: f32) {
+fn steering_force(
+    ctx: &mut ForceCtx<'_>,
+    index: usize,
+    speed: f32,
+    grip_capacity: f32,
+    surface_steering: f32,
+) {
     let axle_span = ctx.geometry.axle_span;
 
     let steers = ctx.geometry.wheels[index].steers as u32;
@@ -184,6 +190,9 @@ fn steering_force(ctx: &mut ForceCtx<'_>, index: usize, speed: f32, grip_capacit
         let steering_scale = clamp01(ctx.geometry.steering_scale * ctx.vehicle.steering_scale);
         side_force -= ((((steering_scale * sg) * steering_response) * ctx.vehicle.steering) * speed_steering)
             * slip_scale;
+        if ctx.vehicle.wheels[index].material == crate::surface::TARMAC {
+            side_force *= surface_steering;
+        }
     }
     if ctx.tuning.direction_drag_enabled != 0 {
         let x = ctx.vehicle.wheel_meter;
@@ -239,6 +248,9 @@ fn engine_thrust(
         let drag_speed_response = ctx.tuning.boost_drag_by_speed.eval(absolute_speed_kmh);
         let k = -(drag_speed_response * drag_time_response);
         ctx.body.add_local_force(([velocity[0] * k, velocity[1] * k, velocity[2] * k]).into());
+    }
+    if thrust > 0.0 {
+        thrust *= ctx.vehicle.brake_fade_thrust(ctx.tuning, forward_speed.abs() * KMH, tick);
     }
     let forward_speed = ctx.local_velocity.z;
     if ctx.tuning.direction_drag_enabled != 0 {

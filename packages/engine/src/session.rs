@@ -117,6 +117,8 @@ pub struct Session {
     pub input: InputState,
     pub applied: Controls,
     pub respawns: Option<Box<crate::respawn::Respawns>>,
+    /// What the last tick reported, for effects and sounds. The physics never reads it.
+    pub events: Vec<post::Event>,
 }
 
 #[derive(Clone, Debug)]

@@ -34,6 +34,7 @@ gearbox-world = { path = "../../packages/world" }
 gearbox-run = { path = "../../packages/run" }
 gearbox-search = { path = "../../packages/search" }
 gearbox-packs = { path = "../../packages/packs" }
+gearbox-render = { path = "../../packages/render" }
 gearbox-gbx = { path = "../../packages/gbx" }
 image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image"] }
 serde = { version = "1", features = ["derive"] }

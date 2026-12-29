@@ -36,6 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - name: Install the headers for controllers and sound
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
       - run: cargo test --release --locked ${{ matrix.packages }}
 
   prepare:

@@ -57,24 +57,8 @@ pub fn absorb_contact(ctx: &mut ForceCtx<'_>, model: &ImpactModel, source: &Cont
     if matches!(item.class, 0 | u32::MAX) {
         return Absorption::default();
     }
-    let mut local = source.to_local(geometry, &*ctx.body.dyna);
+    let mut local = local_contact(ctx, source);
     let world_velocity = ctx.body.velocity_at(source.point);
-    let pending = point_velocity(ctx.vehicle, ctx.body.center_of_mass(), source.point);
-    let rotation = item.iso.rot.to_array();
-    local.relative_velocity = Vec3::new(
-        pending.y * rotation[3]
-            + pending.x * rotation[0]
-            + pending.z * rotation[6]
-            + local.relative_velocity.x,
-        pending.x * rotation[1]
-            + pending.y * rotation[4]
-            + pending.z * rotation[7]
-            + local.relative_velocity.y,
-        rotation[5] * pending.y
-            + pending.x * rotation[2]
-            + pending.z * rotation[8]
-            + local.relative_velocity.z,
-    );
     let material = local.material_b as u8;
     if material == 13 || material == 23 {
         return Absorption::default();
@@ -112,11 +96,35 @@ pub fn absorb_contact(ctx: &mut ForceCtx<'_>, model: &ImpactModel, source: &Cont
     result
 }
 
-fn other_layer(geometry: Geometry<'_>, source: &Contact) -> u8 {
+/// The contact as the car sees it, with the speed a moving ground gave it.
+pub(super) fn local_contact(ctx: &ForceCtx<'_>, source: &Contact) -> LocalContact {
+    let geometry = ctx.collision.geometry;
+    let item = geometry.entry_item(source.source_entry());
+    let mut local = source.to_local(geometry, &*ctx.body.dyna);
+    let pending = point_velocity(ctx.vehicle, ctx.body.center_of_mass(), source.point);
+    let rotation = item.iso.rot.to_array();
+    local.relative_velocity = Vec3::new(
+        pending.y * rotation[3]
+            + pending.x * rotation[0]
+            + pending.z * rotation[6]
+            + local.relative_velocity.x,
+        pending.x * rotation[1]
+            + pending.y * rotation[4]
+            + pending.z * rotation[7]
+            + local.relative_velocity.y,
+        rotation[5] * pending.y
+            + pending.x * rotation[2]
+            + pending.z * rotation[8]
+            + local.relative_velocity.z,
+    );
+    local
+}
+
+pub(super) fn other_layer(geometry: Geometry<'_>, source: &Contact) -> u8 {
     geometry.entry_item(source.other_entry()).layer
 }
 
-fn take_as_is(source: &Contact, result: &mut Absorption) {
+pub(super) fn take_as_is(source: &Contact, result: &mut Absorption) {
     let normal = source.normal;
     let delta = source.penetration;
     let depth = normal.y * delta.y + normal.x * delta.x + normal.z * delta.z;
@@ -195,7 +203,7 @@ fn contact_weight(
     }
 }
 
-fn mark_contact(
+pub(super) fn mark_contact(
     ctx: &mut ForceCtx<'_>,
     model: &ImpactModel,
     local: &LocalContact,
@@ -232,7 +240,7 @@ fn mark_contact(
     ctx.vehicle.impact_wear(model, tick, summary, start);
 }
 
-fn support_motion(ctx: &mut ForceCtx<'_>, source: &Contact, kind: ContactKind, normal_y: f32) {
+pub(super) fn support_motion(ctx: &mut ForceCtx<'_>, source: &Contact, kind: ContactKind, normal_y: f32) {
     let geometry = ctx.collision.geometry;
     let item = geometry.entry_item(source.other_entry());
     let velocity = if item.dynamic {
@@ -333,7 +341,7 @@ fn body_contact(
     false
 }
 
-fn length_y_first(vector: Vec3) -> f32 {
+pub(super) fn length_y_first(vector: Vec3) -> f32 {
     ((vector.y * vector.y + vector.x * vector.x) + vector.z * vector.z).sqrt()
 }
 
@@ -478,7 +486,7 @@ pub fn wheel_contact(ctx: &mut ForceCtx<'_>, local: &mut LocalContact, index: us
     wheel_impulse(ctx, local, index, contacting, capped);
 }
 
-fn update_surface_direction(ctx: &mut ForceCtx<'_>, local: &LocalContact, index: usize) {
+pub(super) fn update_surface_direction(ctx: &mut ForceCtx<'_>, local: &LocalContact, index: usize) {
     let geometry = ctx.collision.geometry;
     let other = geometry.entry(local.b);
     let shape = other.shape.shared().expect("gameplay surface shape");

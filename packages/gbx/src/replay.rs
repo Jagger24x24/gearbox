@@ -22,11 +22,39 @@ pub struct Replay {
     pub ghosts: Vec<Ghost>,
 }
 
+/// Who drove a replay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Driver {
+    pub nickname: String,
+    /// From the world down to the region.
+    pub zone: Vec<String>,
+}
+
+impl Driver {
+    /// Read it from a replay file's header, without its body.
+    pub fn read(file: &[u8]) -> Result<Self> {
+        let (class, chunks) = Container::header(file)?;
+        ensure!(class == CLASS_REPLAY, "not a replay (class 0x{class:08X})");
+        let chunk = chunks.iter().find(|chunk| chunk.0 == 0x0309_3002).context("no driver in the header")?;
+        let mut r = Reader::new(chunk.1);
+        r.u32()?;
+        r.u32()?;
+        r.string()?;
+        let nickname = r.string()?;
+        let zone = r.string()?.split('|').map(str::to_string).collect();
+        Ok(Self { nickname, zone })
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Ghost {
     pub nickname: Option<String>,
     pub login: Option<String>,
     pub player_model: Option<String>,
+    /// The color the driver chose for their lights.
+    pub light_color: Option<[f32; 3]>,
+    /// The files of the car's skin, with their checksums.
+    pub skins: Vec<(String, Option<[u8; 32]>)>,
     pub race_time_ms: Option<i32>,
     pub respawns: Option<i32>,
     pub checkpoints_ms: Vec<Option<i32>>,
@@ -175,11 +203,11 @@ fn ghost_chunk(r: &mut Reader, id: u32, g: &mut Ghost) -> Result<bool> {
             let version = r.u32()?;
             let appearance = if version >= 9 { r.i32()? } else { 0 };
             g.player_model = r.ident()?[0].clone();
-            r.vec3()?;
+            g.light_color = Some(r.vec3()?);
             let skins = r.len()?;
-            for _ in 0..skins {
-                r.pack_desc()?;
-            }
+            g.skins = (0..skins)
+                .map(|_| r.pack_file().map(|(path, checksum, _)| (path, checksum)))
+                .collect::<Result<_>>()?;
             if r.bool32()? {
                 skip_badge(r)?;
             }
@@ -326,6 +354,21 @@ mod tests {
             body.extend(words.iter().copied().flat_map(u32::to_le_bytes));
         }
         Replay::parse(&gbx(CLASS_REPLAY, &body)).unwrap()
+    }
+
+    #[test]
+    fn the_driver_is_in_the_header() {
+        let text = |text: &str| [&(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+        let words = |words: &[u32]| words.iter().copied().flat_map(u32::to_le_bytes).collect::<Vec<u8>>();
+        let chunk =
+            [words(&[1, 0]), text("login"), text("ana"), text("World|Europe|France"), text("")].concat();
+        let mut file = b"GBX\x06\0BUUR".to_vec();
+        file.extend(words(&[CLASS_REPLAY, 12 + chunk.len() as u32, 1, 0x0309_3002, chunk.len() as u32]));
+        file.extend(chunk);
+        file.extend(words(&[1, 0]));
+        let driver = Driver::read(&file).unwrap();
+        assert_eq!((driver.nickname.as_str(), driver.zone.len()), ("ana", 3));
+        assert_eq!(driver.zone[2], "France");
     }
 
     #[test]

@@ -70,6 +70,8 @@ fn vehicle_items_resolve_car_models_without_static_collision_or_waypoints() {
             scale: 1.0,
             flags: 0,
             anim_phase: 0,
+            color: Default::default(),
+            skin: None,
             waypoint: None,
             placed_on_item: None,
             snapped_on_block: None,
@@ -92,4 +94,15 @@ fn vehicle_items_resolve_car_models_without_static_collision_or_waypoints() {
 fn every_zone_file_loads() {
     let set = packs();
     gearbox_packs::zones::Zones::load(&set).unwrap();
+}
+
+#[test]
+#[ignore = "requires a local Trackmania installation"]
+fn the_driver_stands_and_moves() {
+    use gearbox_packs::visual::{Build, Pilot, Stance};
+    let pilot = Pilot::load(packs(), Build::B, None, Stance::Standing).unwrap();
+    assert!(!pilot.parts.is_empty() && pilot.frames.len() > 1);
+    assert!(pilot.animated.iter().all(|&bone| bone < pilot.skeleton.len()));
+    assert!(pilot.frames.iter().all(|frame| frame.len() == pilot.animated.len()));
+    assert_eq!(Pilot::load(packs(), Build::A, None, Stance::Seated).unwrap().frames.len(), 2);
 }

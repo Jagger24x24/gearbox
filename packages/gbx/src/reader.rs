@@ -178,15 +178,17 @@ impl<'a> Reader<'a> {
     }
 
     pub fn pack_desc(&mut self) -> Result<String> {
+        Ok(self.pack_file()?.0)
+    }
+
+    /// The path of a file outside of this one, its checksum in newer versions, and its web address if it has one.
+    pub fn pack_file(&mut self) -> Result<(String, Option<[u8; 32]>, String)> {
         let version = self.u8()?;
-        if version >= 3 {
-            self.skip(32)?;
-        }
+        let checksum = if version >= 3 { Some(self.bytes(32)?.try_into()?) } else { None };
         let path = self.string()?;
-        if (!path.is_empty() && version >= 1) || version >= 3 {
-            self.string()?;
-        }
-        Ok(path)
+        let has_url = (!path.is_empty() && version >= 1) || version >= 3;
+        let url = if has_url { self.string()? } else { String::new() };
+        Ok((path, checksum, url))
     }
 
     pub fn chunks(
@@ -256,6 +258,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn files_outside_have_a_path_an_address_and_newer_ones_a_checksum() {
+        let text = |text: &str| [&(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+        let newer = [vec![3], vec![7; 32], text("Skins\\A.zip"), text("")].concat();
+        let older = [vec![1], text("B.zip"), text("http://x")].concat();
+        let read = |bytes: &[u8]| {
+            let mut reader = Reader::new(bytes);
+            let file = reader.pack_file().unwrap();
+            assert!(reader.u8().is_err(), "bytes are left");
+            file
+        };
+        assert_eq!(read(&newer), ("Skins\\A.zip".into(), Some([7; 32]), String::new()));
+        assert_eq!(read(&older), ("B.zip".into(), None, "http://x".into()));
     }
 
     #[test]

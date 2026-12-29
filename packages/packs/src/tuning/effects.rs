@@ -1,10 +1,10 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
 
 use super::{Archive, Entry, Target};
 
 impl Archive<'_> {
     pub(super) fn turbo(&mut self, entry: &mut Entry) -> Result<()> {
-        self.version(5)?;
+        let older = self.version_since(2, 5)?;
         entry.tuning.turbo_thrust = self.reader.f32()?;
         self.skip_curves(1)?;
         entry.tuning.turbo_duration_ms = self.reader.u32()?;
@@ -17,12 +17,16 @@ impl Archive<'_> {
         self.skip_curves(1)?;
         entry.tuning.reactor_turbo_duration_ms = self.reader.u32()?;
         entry.tuning.reactor_turbo_fade_ms = self.reader.u32()?;
-        entry.tuning.timed_turbo_period_ms = self.reader.u32()?;
+        if !older {
+            entry.tuning.timed_turbo_period_ms = self.reader.u32()?;
+        }
         Ok(())
     }
 
     pub(super) fn water_reference(&mut self, entry: &mut Entry) -> Result<()> {
-        self.version(21)?;
+        if self.version_since(19, 21)? {
+            return self.older_water(entry);
+        }
         self.reader.skip(2 * 4)?;
         self.skip_curves(4)?;
         self.reader.skip(3 * 4)?;
@@ -67,7 +71,8 @@ impl Archive<'_> {
     }
 
     pub(super) fn power(&mut self, entry: &mut Entry) -> Result<()> {
-        self.version(18)?;
+        let version = self.reader.u32()?;
+        ensure!(matches!(version, 18 | 20), "unsupported tuning chunk version {version}");
         entry.tuning.level_power_base = self.reader.f32()?;
         entry.tuning.level_power_minimum = self.reader.f32()?;
         entry.tuning.slow_motion_duration_ms = self.reader.u32()?;
@@ -90,6 +95,14 @@ impl Archive<'_> {
         self.reader.skip(4)?;
         entry.tuning.collision_scale = self.reader.f32()?;
         entry.tuning.steer_limit_clamps = self.reader.u32()?;
+        if version == 20 {
+            entry.tuning.brake_fade_enabled = self.reader.u32()?;
+            entry.tuning.brake_fade_minimum_ms = self.reader.u32()?;
+            entry.tuning.brake_fade_cooling = self.reader.f32()?;
+            entry.tuning.brake_fade_by_time = self.curve()?;
+            entry.tuning.brake_fade_maximum_ms = self.reader.u32()?;
+            entry.tuning.brake_fade_by_speed = self.curve()?;
+        }
         Ok(())
     }
 

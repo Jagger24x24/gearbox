@@ -61,6 +61,8 @@ fn materials(source: &Aux) -> Result<(Vec<SurfaceMaterial>, [u32; 80])> {
             steering_by_speed: curve(&material.steering_by_speed)?,
             grip_by_immersion: curve(&material.grip_by_immersion)?,
             thrust_by_alignment: curve(&material.thrust_by_alignment)?,
+            dirty_thrust_by_wheels: curve(&material.dirty_thrust_by_wheels)?,
+            dirty_delay_by_wheels: curve(&material.dirty_delay_by_wheels)?,
             ..material.clone()
         };
         slots[material.index as usize] = Some(materials.len() as u32);

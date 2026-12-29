@@ -128,7 +128,7 @@ fn prepare(ctx: &mut ForceCtx<'_>) -> (ModelStep, bool) {
     let steer = ctx.vehicle.steer_angle(ctx.tuning, ctx.local_velocity);
     drive::drive_forces(ctx, blend, ctx.dt * MS_PER_SECOND);
     let (response, factors, any) = adhesion::surface_adhesion(ctx, &mut grip_slope, &mut thrust_slope);
-    drag::brake_and_drag(ctx, blend);
+    drag::brake_and_drag(ctx, blend, response.coast_drag);
     water::water_step(ctx);
     surface::drain_meter(ctx, &response);
     let all_special = ctx.vehicle.wheels.iter().all(|wheel| {
@@ -466,7 +466,10 @@ fn engine_thrust(ctx: &mut ForceCtx<'_>, step: &ModelStep, capacity: f32, demand
         + pivot_thrust)
         * impact_scale
         * thrust_scale;
-    thrust = timed_thrust_boost(ctx, tick, forward_speed, thrust);
+    thrust = timed_thrust_boost(ctx, tick, forward_speed, thrust, step.factors.dirty_thrust);
+    if thrust > 0.0 {
+        thrust *= ctx.vehicle.brake_fade_thrust(ctx.tuning, forward_speed.abs() * KMH, tick);
+    }
     finish_engine_thrust(ctx, thrust, base_thrust)
 }
 
@@ -686,7 +689,13 @@ fn pivot_thrust_envelope(ctx: &ForceCtx<'_>, tick: u32) -> (f32, f32) {
     (scale, extra_thrust)
 }
 
-fn timed_thrust_boost(ctx: &mut ForceCtx<'_>, tick: u32, forward_speed: f32, mut thrust: f32) -> f32 {
+fn timed_thrust_boost(
+    ctx: &mut ForceCtx<'_>,
+    tick: u32,
+    forward_speed: f32,
+    mut thrust: f32,
+    dirty_thrust: f32,
+) -> f32 {
     let boost_until = ctx.vehicle.thrust_boost_until;
     if !(tick > boost_until) || boost_until == u32::MAX {
         let boost_elapsed = ctx.vehicle.thrust_boost_elapsed as f32;
@@ -694,6 +703,7 @@ fn timed_thrust_boost(ctx: &mut ForceCtx<'_>, tick: u32, forward_speed: f32, mut
         let absolute_speed_kmh = forward_speed.abs() * KMH;
         let thrust_speed_response = ctx.tuning.boost_thrust_by_speed.eval(absolute_speed_kmh);
         thrust *= thrust_speed_response * thrust_time_response;
+        thrust *= dirty_thrust;
         let drag_time_response = ctx.tuning.boost_drag_by_time.eval(boost_elapsed);
         let velocity = ctx.local_velocity.to_array();
         let drag_speed_response = ctx.tuning.boost_drag_by_speed.eval(absolute_speed_kmh);

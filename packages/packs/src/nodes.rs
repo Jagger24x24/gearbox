@@ -40,7 +40,7 @@ const SPRITE_PARAMS: [u8; 4] = 0x0901_0008u32.to_le_bytes();
 
 // A shared reference can introduce an inline child. Only skip unshared
 // attributes that end exactly at the stream's closing marker.
-fn vertex_stream_end(data: &[u8]) -> Option<usize> {
+pub(crate) fn vertex_stream_end(data: &[u8]) -> Option<usize> {
     let mut r = gearbox_gbx::reader::Reader::new(data);
     let count = crate::vertex::header(&mut r).ok()?;
     if r.u32().ok()? != u32::MAX {

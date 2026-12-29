@@ -126,7 +126,7 @@ impl Vehicle {
             pivot_support_radius, pivot_radius, pivot_arm_begin, pivot_retire_begin, pivot_axis_x,
             pivot_axis_y, pivot_axis_z, pivot_steering_sign, pivot_blocked, fixed_wheel_spin,
             grip_meter, special_grip_blend_begin, special_grip_blend_active, special_grip_blend,
-            thrust_boost_until, thrust_boost_elapsed, drift_thrust_begin, drift_thrust_scale,
+            thrust_boost_until, thrust_boost_elapsed, most_dirty_wheels, brake_fade_begin, brake_fade_end, drift_thrust_begin, drift_thrust_scale,
             drift_release_begin, drift_yaw_state, drift_direction, engine_flags, rpm, gear, rpm_boost,
             shift_remaining, gearbox_state, shift_rpm_rate, reversing, target_rpm, cached_gear,
             impact_thrust_until, contact_impact_thrust_until, impact_yaw_change, impact_yaw_begin,
@@ -139,6 +139,7 @@ impl Vehicle {
             slow_start_forward_threshold,
         ] }
         self.brake_history = previous.brake_history.clone();
+        self.classic = previous.classic.clone();
         self.wheels = previous.wheels.clone();
     }
 }

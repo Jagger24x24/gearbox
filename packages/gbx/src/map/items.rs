@@ -1,4 +1,4 @@
-use super::{CLASS_WAYPOINT, Waypoint, waypoint_property};
+use super::{CLASS_WAYPOINT, OutsideFiles, Waypoint, waypoint_property};
 use crate::reader::Reader;
 use anyhow::{Result, bail, ensure};
 use serde::Serialize;
@@ -16,6 +16,9 @@ pub struct Item {
     pub scale: f32,
     pub flags: u16,
     pub anim_phase: u8,
+    pub color: super::MapColor,
+    /// The picture on its screen.
+    pub skin: Option<String>,
     pub waypoint: Option<Waypoint>,
     pub placed_on_item: Option<usize>,
     pub snapped_on_block: Option<usize>,
@@ -23,7 +26,7 @@ pub struct Item {
     pub snapped_on_group: Option<i32>,
 }
 
-pub(super) fn read(r: &mut Reader, block_count: usize) -> Result<Vec<Item>> {
+pub(super) fn read(r: &mut Reader, block_count: usize, files: &mut OutsideFiles) -> Result<Vec<Item>> {
     let version = r.u32()?;
     ensure!(version <= 8, "items chunk version {version}");
     let mut e = r.encapsulated()?;
@@ -32,7 +35,7 @@ pub(super) fn read(r: &mut Reader, block_count: usize) -> Result<Vec<Item>> {
     for _ in 0..e.len()? {
         let class = e.u32()?;
         ensure!(class == CLASS_ITEM, "item class 0x{class:08X}");
-        items.push(anchored_object(&mut e)?);
+        items.push(anchored_object(&mut e, files)?);
     }
     if version >= 1 && version != 5 && version < 8 {
         for _ in 0..e.len()? {
@@ -86,7 +89,7 @@ fn ints(r: &mut Reader) -> Result<Vec<i32>> {
     (0..r.len()?).map(|_| r.i32()).collect()
 }
 
-fn anchored_object(r: &mut Reader) -> Result<Item> {
+fn anchored_object(r: &mut Reader, files: &mut OutsideFiles) -> Result<Item> {
     let mut item = None;
     r.chunks("CGameCtnAnchoredObject", |r, id, _| {
         match id {
@@ -106,9 +109,8 @@ fn anchored_object(r: &mut Reader) -> Result<Item> {
                 let flags = r.u16()?;
                 let pivot = if version >= 5 { r.vec3()? } else { [0.0; 3] };
                 let scale = if version >= 6 { r.f32()? } else { 1.0 };
-                if version >= 7 && flags & 4 != 0 {
-                    r.pack_desc()?;
-                }
+                let has_skin = version >= 7 && flags & 4 != 0;
+                let skin = has_skin.then(|| super::blocks::picture(r, files)).transpose()?;
                 if version >= 8 {
                     r.vec3()?;
                     r.vec3()?;
@@ -124,6 +126,8 @@ fn anchored_object(r: &mut Reader) -> Result<Item> {
                     scale,
                     flags,
                     anim_phase: 0,
+                    color: Default::default(),
+                    skin,
                     waypoint,
                     placed_on_item: None,
                     snapped_on_block: None,

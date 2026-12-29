@@ -113,6 +113,9 @@ impl Crawler<'_> {
         items: &[(String, String)],
     ) -> Result<Option<Block>> {
         let ctx = Ctx { buf, layout: l, path };
+        if let Some(own) = crate::custom_block::own_block(&ctx) {
+            return self.block(&own).with_context(|| format!("the item's own block {own}")).map(Some);
+        }
         let item = crate::custom_block::read(&ctx, start)?;
         let collection = item.collection.to_string();
         let env = crate::packs::environment(Some(&collection))

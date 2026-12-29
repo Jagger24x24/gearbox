@@ -267,6 +267,9 @@ fn pedal_thrust(ctx: &mut ForceCtx<'_>, blend: f32) -> f32 {
             ([velocity[0] * drag_scale, velocity[1] * drag_scale, velocity[2] * drag_scale]).into(),
         );
     }
+    if timed_thrust > 0.0 {
+        timed_thrust *= ctx.vehicle.brake_fade_thrust(tuning, velocity[2].abs() * KMH, tick);
+    }
     let mut thrust =
         if GearboxState::from_code(ctx.vehicle.gearbox_state) == Some(GearboxState::Shifting) && !reversing {
             0.0

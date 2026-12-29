@@ -56,6 +56,7 @@ fn shift_ns(time: &mut u64, delta: i32) {
 }
 
 fn shift_timers(v: &mut Vehicle, delta: i32) {
+    v.classic.shift_time(i64::from(delta) * 1_000_000);
     for wheel in &mut v.wheels {
         shift_ns(&mut wheel.last_impact_time_ns, delta);
         shift_ms(&mut wheel.effect_start, delta);
@@ -78,6 +79,8 @@ fn shift_timers(v: &mut Vehicle, delta: i32) {
         &mut v.pivot_arm_begin,
         &mut v.special_grip_blend_begin,
         &mut v.thrust_boost_until,
+        &mut v.brake_fade_begin,
+        &mut v.brake_fade_end,
         &mut v.drift_thrust_begin,
         &mut v.drift_release_begin,
         &mut v.boost_last_contact,

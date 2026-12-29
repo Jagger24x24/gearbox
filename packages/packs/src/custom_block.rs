@@ -20,6 +20,19 @@ pub fn mobil_key(id: u32) -> (bool, usize, usize, usize) {
     (v.is_multiple_of(10), (id / 1000 % 1000) as usize, (v / 10 % 100) as usize, (id % 1000) as usize)
 }
 
+/// The block that comes with the item, which the game uses in place of the archetype.
+pub fn own_block(ctx: &Ctx<'_>) -> Option<String> {
+    let head = &ctx.layout.head;
+    head.refs.iter().filter_map(|&index| head.ref_path(ctx.path, index)).find(|path| is_block_file(path))
+}
+
+/// Whether a file is named like a block, such as `Road.EDClassic.Gbx`.
+fn is_block_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let kind = path.strip_suffix(".gbx").and_then(|path| path.rsplit_once('.'));
+    kind.is_some_and(|(_, kind)| kind.starts_with("ed"))
+}
+
 pub fn read(ctx: &Ctx<'_>, start: usize) -> Result<BlockItem> {
     let mut r = crate::crystal::cursor(ctx.buf, start)?;
     ensure!(r.u32()? == 0x2e025000, "block item chunk");
@@ -74,4 +87,16 @@ pub fn read(ctx: &Ctx<'_>, start: usize) -> Result<BlockItem> {
         }
     }
     Ok(BlockItem { archetype, collection, mobils, compiled })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_files_are_told_from_other_files() {
+        assert!(is_block_file("Blocks\\Native\\Pool.EDClassic.Gbx"));
+        assert!(!is_block_file("Blocks\\Native\\Pool.Prefab.Gbx"));
+        assert!(!is_block_file("Blocks\\Edge.Gbx"));
+    }
 }

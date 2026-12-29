@@ -1,8 +1,49 @@
 use crate::reader::{NodeRef, Reader};
 use crate::replay::{self, CLASS_GHOST};
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+
+/// Where a camera of a clip is, and how it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct CameraView {
+    pub position: [f32; 3],
+    /// Pitch, yaw and roll in radians.
+    pub angles: [f32; 3],
+    /// In degrees, from the bottom to the top.
+    pub fov: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct CameraKey {
+    /// Seconds since the clip began.
+    pub time: f32,
+    pub view: CameraView,
+    /// Neither fixed to a car nor looking at one.
+    pub is_free: bool,
+}
+
+/// How fast a camera passes a key between two others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Curve {
+    /// As if all keys were equally far apart in time.
+    Even,
+    /// By the time between them.
+    Timed,
+}
+
+/// One flight of the camera.
+#[derive(Clone, Debug, Serialize)]
+pub struct CameraFlight {
+    pub curve: Curve,
+    pub keys: Vec<CameraKey>,
+}
 
 pub(crate) fn node(r: &mut Reader) -> Result<()> {
+    read(r, &mut Vec::new())
+}
+
+/// Read a clip, and add the flights of the camera in it.
+pub(crate) fn read(r: &mut Reader, cameras: &mut Vec<CameraFlight>) -> Result<()> {
     let class = match r.node_ref()? {
         NodeRef::Null | NodeRef::Shared(_) => return Ok(()),
         NodeRef::New(class) => class,
@@ -18,12 +59,12 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
     r.chunks("MediaTracker", |r, id, _| {
         match (class, id) {
             (0x0307_9000, 0x0307_9002) => {
-                list(r)?;
+                list(r, cameras)?;
                 r.string()?;
                 r.bool32()?;
             }
             (0x0307_9000, 0x0307_9003 | 0x0307_9005) => {
-                list(r)?;
+                list(r, cameras)?;
                 r.string()?;
             }
             (0x0307_9000, 0x0307_9007 | 0x0307_900A..=0x0307_900C) => {
@@ -38,7 +79,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             (0x0307_9000, 0x0307_900D) => {
                 let version = r.u32()?;
                 ensure!(version <= 1, "media clip version {version}");
-                list(r)?;
+                list(r, cameras)?;
                 r.string()?;
                 r.bool32()?;
                 r.bool32()?;
@@ -49,7 +90,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             }
             (0x0307_8000, 0x0307_8001) => {
                 r.string()?;
-                list(r)?;
+                list(r, cameras)?;
                 r.i32()?;
             }
             (0x0307_8000, 0x0307_8002 | 0x0307_8003) => {
@@ -72,7 +113,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             }
             (0x0307_A000, 0x0307_A001..=0x0307_A003) => {
                 let version = id & 0xFFF;
-                list(r)?;
+                list(r, cameras)?;
                 for _ in 0..r.len()? {
                     if version >= 2 {
                         for _ in 0..4 {
@@ -95,16 +136,15 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             (0x030A_2000, 0x030A_2006) => {
                 let version = 6 + r.u32()?;
                 ensure!((6..=10).contains(&version), "custom camera key version {version}");
+                let mut keys = Vec::new();
                 for _ in 0..r.len()? {
-                    r.f32()?;
+                    let time = r.f32()?;
                     r.i32()?;
                     r.bool32()?;
-                    r.i32()?;
+                    let anchor = r.i32()?;
                     r.bool32()?;
-                    r.i32()?;
-                    r.vec3()?;
-                    r.vec3()?;
-                    r.f32()?;
+                    let target = r.i32()?;
+                    let view = CameraView { position: r.vec3()?, angles: r.vec3()?, fov: r.f32()? };
                     r.vec3()?;
                     if version >= 7 {
                         r.f32()?;
@@ -121,6 +161,8 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
                             r.f32()?;
                         }
                     }
+                    let is_free = anchor < 0 && target < 0;
+                    keys.push(CameraKey { time, view, is_free });
                     if version == 8 {
                         r.i32()?;
                         r.i32()?;
@@ -129,22 +171,23 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
                         r.i32()?;
                     }
                 }
+                cameras.push(CameraFlight { curve: Curve::Timed, keys });
             }
             (0x030A_1000, 0x030A_1000..=0x030A_1003) => {
                 let version = if id == 0x030A_1003 { r.u32()? } else { id & 0xFFF };
                 ensure!(version <= 5, "path camera key version {version}");
+                let mut keys = Vec::new();
                 for _ in 0..r.len()? {
-                    r.f32()?;
-                    r.vec3()?;
-                    r.vec3()?;
-                    r.f32()?;
+                    let time = r.f32()?;
+                    let view = CameraView { position: r.vec3()?, angles: r.vec3()?, fov: r.f32()? };
                     if version >= 3 {
                         r.f32()?;
                     }
                     r.bool32()?;
-                    r.i32()?;
+                    let anchor = r.i32()?;
                     r.bool32()?;
-                    r.i32()?;
+                    let target = r.i32()?;
+                    keys.push(CameraKey { time, view, is_free: anchor < 0 && target < 0 });
                     r.vec3()?;
                     r.f32()?;
                     floats(r, 4)?;
@@ -153,6 +196,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
                         r.i32()?;
                     }
                 }
+                cameras.push(CameraFlight { curve: Curve::Even, keys });
             }
             (0x0308_4000, 0x0308_4007) => {
                 let version = r.u32()?;
@@ -227,7 +271,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             }
             (0x030A_8000, 0x030A_8001) => {
                 r.string()?;
-                node(r)?;
+                read(r, cameras)?;
             }
             (0x030A_8000, 0x030A_8002) => {
                 r.vec3()?;
@@ -236,7 +280,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
                 r.f32()?;
             }
             (0x030A_5000, 0x030A_5000) => {
-                node(r)?;
+                read(r, cameras)?;
                 r.pack_desc()?;
             }
             (0x030A_5000, 0x030A_5001) => {
@@ -311,7 +355,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             (0x0329_F000, 0x0329_F000) => {
                 let version = r.u32()?;
                 ensure!((4..=11).contains(&version), "entity media version {version}");
-                node(r)?;
+                read(r, cameras)?;
                 r.f32()?;
                 for _ in 0..r.len()? {
                     r.i32()?;
@@ -460,6 +504,8 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
                 ensure!(version <= 1, "sound key version {version}");
                 keys(r, if version >= 1 { 6 } else { 3 })?;
             }
+            // An input icon: how it moves. Which input it shows is in its skippable chunks.
+            (0x030B_1000, 0x030B_1000) => read(r, cameras)?,
             (0x030C_0000, 0x030C_0000) => {
                 let version = r.u32()?;
                 floats(r, 2)?;
@@ -469,7 +515,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
             }
             (0x030E_5000, 0x030E_5001) => {
                 floats(r, 2)?;
-                node(r)?;
+                read(r, cameras)?;
                 r.f32()?;
             }
             (0x030E_5000, 0x030E_5002) => {
@@ -479,7 +525,7 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
                 } else {
                     floats(r, 2)?;
                 }
-                node(r)?;
+                read(r, cameras)?;
                 r.f32()?;
                 r.bool32()?;
                 r.bool32()?;
@@ -564,11 +610,11 @@ pub(crate) fn node(r: &mut Reader) -> Result<()> {
     .with_context(|| format!("embedded node class 0x{class:08X}"))
 }
 
-fn list(r: &mut Reader) -> Result<()> {
+fn list(r: &mut Reader, cameras: &mut Vec<CameraFlight>) -> Result<()> {
     let version = r.u32()?;
     ensure!(version == 10, "media node list version {version}");
     for _ in 0..r.len()? {
-        node(r)?;
+        read(r, cameras)?;
     }
     Ok(())
 }
@@ -594,4 +640,22 @@ fn floats(r: &mut Reader, count: usize) -> Result<()> {
         r.f32()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reader::FACADE;
+
+    #[test]
+    fn an_input_icon_holds_its_animation() {
+        let block = [1, 0x030B_1000, 0x030B_1000];
+        let animation = [2, 0x0701_0000, 0x0701_0005, 1];
+        let key = [1.0_f32.to_bits(); 12];
+        let words = [&block[..], &animation, &key, &[1, 0, 0, 1, FACADE], &[FACADE]].concat();
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut reader = Reader::new(&bytes);
+        node(&mut reader).unwrap();
+        assert_eq!(reader.remaining(), 0);
+    }
 }

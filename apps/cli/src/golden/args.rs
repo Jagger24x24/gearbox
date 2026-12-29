@@ -97,6 +97,7 @@ pub(super) struct Workers {
 }
 
 #[derive(Args)]
+#[group(id = "check_options")]
 pub(super) struct Check {
     #[arg(long)]
     pub maps: Vec<PathBuf>,

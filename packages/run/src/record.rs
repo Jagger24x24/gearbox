@@ -1,3 +1,4 @@
+use gearbox_platform::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -51,7 +52,7 @@ impl Record {
         if path.extension().is_some_and(|e| e == "inputs") {
             return Self::from_run(Run::read(path)?).with_context(|| format!("reading {}", path.display()));
         }
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         Self::parse(&bytes).with_context(|| format!("reading the record in {}", path.display()))
     }
 
@@ -167,12 +168,13 @@ impl Record {
     }
 
     fn open_target(&self, map: &Map, packs: &PackSet, target: PlaybackTarget) -> Result<Session> {
+        self.open_prepared(&gearbox_world::Prepared::new_for_target(map, packs, target)?)
+    }
+
+    /// Open the session on a map that is already prepared, for example for another session.
+    pub fn open_prepared(&self, prepared: &gearbox_world::Prepared) -> Result<Session> {
         let options = OpenOptions { t0: self.run.t0, seed: self.run.seed, car: None };
-        gearbox_world::Prepared::new_for_target(map, packs, target)?.open_record(
-            options,
-            self.start_landmark,
-            self.uses_author_clones(),
-        )
+        prepared.open_record(options, self.start_landmark, self.uses_author_clones())
     }
 
     pub fn drive(&self, map: &Map, packs: &PackSet) -> Result<Driven> {

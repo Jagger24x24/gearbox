@@ -182,6 +182,7 @@ fn substep(ctx: &mut StepCtx<'_>, now: i64, dt: f32, remaining: f32) -> Collisio
     effects::surface_effects(
         ctx.vehicle,
         ctx.assets.tuning,
+        ctx.assets.geometry,
         forward,
         ctx.tick,
         dt,

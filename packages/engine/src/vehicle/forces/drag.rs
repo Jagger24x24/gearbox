@@ -1,7 +1,7 @@
 use super::{ForceCtx, common::PedalMode};
 use crate::math::minss;
 
-pub fn brake_and_drag(ctx: &mut ForceCtx<'_>, blend: f32) {
+pub fn brake_and_drag(ctx: &mut ForceCtx<'_>, blend: f32, coast_drag_scale: f32) {
     let vehicle = &mut *ctx.vehicle;
     let tuning = ctx.tuning;
     let tick = ctx.tick;
@@ -22,7 +22,7 @@ pub fn brake_and_drag(ctx: &mut ForceCtx<'_>, blend: f32) {
                 let c = -tuning.coast_friction;
                 let mut f = [inv * x * c, inv * y * c, inv * z * c];
                 if !vehicle.effect_mode_is(PedalMode::Cut) {
-                    let c2 = -tuning.coast_drag;
+                    let c2 = -tuning.coast_drag * coast_drag_scale;
                     f = [x * c2 + f[0], y * c2 + f[1], z * c2 + f[2]];
                 }
                 let b = vehicle.immersion;

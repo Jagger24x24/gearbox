@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "apps/cli", "apps/editor",
-    "packages/engine", "packages/gbx", "packages/net", "packages/packs", "packages/run", "packages/search", "packages/trace", "packages/world",
+    "apps/cli", "apps/editor", "apps/player",
+    "packages/browser-c", "packages/engine", "packages/gbx", "packages/lan", "packages/maniascript", "packages/menus", "packages/net", "packages/packs", "packages/platform", "packages/render", "packages/run", "packages/script", "packages/search", "packages/trace", "packages/world",
 ]
 
 [workspace.package]

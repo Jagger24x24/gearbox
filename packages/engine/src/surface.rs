@@ -77,6 +77,6 @@ pub const ROAD_SYNTHETIC: u8 = 75;
 pub const GREEN: u8 = 76;
 pub const PLASTIC: u8 = 77;
 pub const DEV_DEBUG: u8 = 78;
-pub const FREE_3: u8 = 79;
+pub const TARMAC: u8 = 79;
 
 pub const SOFT: [u8; 7] = [DIRT, DIRT_ROAD, WET_DIRT_ROAD, GRASS, WET_GRASS, WOOD, SLIDING_WOOD];

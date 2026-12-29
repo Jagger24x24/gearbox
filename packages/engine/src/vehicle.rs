@@ -1,6 +1,9 @@
 pub mod absorb;
 pub mod before;
+mod brake_fade;
 mod car;
+pub mod classic;
+mod classic_contacts;
 pub use car::{Car, ModelChoice};
 pub mod contact_response;
 pub mod contacts;
@@ -144,6 +147,7 @@ pub struct WheelPose {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vehicle {
+    pub classic: classic::ClassicState,
     pub alternate_forward: Vec3,
     pub surface_contact_normal: Vec3,
     pub controls: VehicleInputs,
@@ -312,6 +316,10 @@ pub struct Vehicle {
     pub special_grip_blend: f32,
     pub thrust_boost_until: u32,
     pub thrust_boost_elapsed: u32,
+    /// The most wheels that were off the road at once since the tyres were last clean.
+    pub most_dirty_wheels: u32,
+    pub brake_fade_begin: u32,
+    pub brake_fade_end: u32,
     pub drift_thrust_begin: u32,
     pub drift_thrust_scale: f32,
     pub drift_release_begin: u32,

@@ -1,0 +1,34 @@
+[package]
+name = "gearbox-platform"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+description = "Files, threads and clocks, on computers and in browsers"
+
+[features]
+# Requests to websites, for the player and its server.
+internet = ["dep:base64", "dep:serde_json", "dep:ureq"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dirs = "7"
+# The standard library only knows the time in Greenwich.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = { version = "0.22", optional = true }
+serde_json = { version = "1", optional = true }
+ureq = { version = "3", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "WorkerNavigator", "console",
+] }
+web-time = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "gearbox-lan"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+description = "Playing on the local network: a client for the game's dedicated server, and a server of our own"
+
+[dependencies]
+anyhow = "1"
+gearbox-engine = { path = "../engine" }
+gearbox-gbx = { path = "../gbx" }
+gearbox-packs = { path = "../packs" }
+gearbox-world = { path = "../world" }
+glam = "0.34"
+half = "2"
+hmac = "0.12"
+rand = "0.10"
+sha2 = "0.10"
+
+[dev-dependencies]
+gearbox-run = { path = "../run" }
+
+[lints]
+workspace = true

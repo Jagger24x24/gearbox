@@ -1,4 +1,4 @@
-use super::{contact_response, forces::ForceCtx, impacts::ImpactModel};
+use super::{classic_contacts, contact_response, forces::ForceCtx, impacts::ImpactModel};
 use crate::race::countdown::ControlFlags;
 use crate::{
     ItemId, Vec3,
@@ -72,10 +72,11 @@ pub fn vehicle_contacts(ctx: &mut ForceCtx<'_>, model: &ImpactModel, list: &mut 
                 out.triggers.push(TriggerContact { item: other, time, contact: source.clone() });
             }
             2 | 16 | 18 | 21 => {
-                if ctx.tuning.model_kind > 5 {
-                    todo!("vehicle contact absorption");
-                }
-                let result = contact_response::absorb_contact(ctx, model, source);
+                let result = if ctx.tuning.model_kind == 6 {
+                    classic_contacts::absorb_contact(ctx, model, source)
+                } else {
+                    contact_response::absorb_contact(ctx, model, source)
+                };
                 volume_contact |= result.volume_contact;
                 solve |= result.solve;
                 assert!(out.pushes.len() < CONTACT_CAPACITY, "push-out list overflow (ud2)");

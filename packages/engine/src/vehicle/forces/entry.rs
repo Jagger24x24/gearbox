@@ -1,5 +1,5 @@
 use super::super::tuning::CarModelKind;
-use super::{ForceCtx, common, control, model1, model5};
+use super::{ForceCtx, common, control, model1, model5, model6};
 use crate::{Vec3, arena::VehicleEventKind};
 
 const FROZEN_STATE: u32 = 1;
@@ -24,7 +24,8 @@ pub fn compute_forces(ctx: &mut ForceCtx<'_>) {
     match ctx.tuning.car_model_kind() {
         CarModelKind::Legacy(_) => model1::forces(ctx),
         CarModelKind::Sport => model5::forces(ctx),
-        CarModelKind::Other(kind @ (3 | 4 | 6 | 0xb)) => todo!("vehicle model {kind} forces"),
+        CarModelKind::Other(6) => model6::forces(ctx),
+        CarModelKind::Other(kind @ (3 | 4 | 0xb)) => todo!("vehicle model {kind} forces"),
         CarModelKind::Other(_) => {}
     }
     post_bookkeeping(ctx);

@@ -1,3 +1,4 @@
+use gearbox_platform::fs;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -6,13 +7,14 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::catalog::{Block, Catalog, EntModel, Index};
 use crate::material::MaterialIds;
+use crate::store::Store;
 use crate::surface::{Surf, Surface};
 
 const MAGIC: &[u8; 8] = b"TMASURF1";
 
 pub fn save(cat: &Catalog, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("index.json"), serde_json::to_vec(&cat.index)?)?;
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("index.json"), serde_json::to_vec(&cat.index)?)?;
     let mut b = MAGIC.to_vec();
     b.extend_from_slice(&(cat.surfaces.len() as u32).to_le_bytes());
     for s in &cat.surfaces {
@@ -20,7 +22,7 @@ pub fn save(cat: &Catalog, dir: &Path) -> Result<()> {
         b.extend_from_slice(&(e.len() as u32).to_le_bytes());
         b.extend_from_slice(&e);
     }
-    std::fs::write(dir.join("surfaces.bin"), b)?;
+    fs::write(dir.join("surfaces.bin"), b)?;
     Ok(())
 }
 
@@ -134,11 +136,36 @@ pub const TRACK_WALL: &str = "Stadium\\Media\\Material\\TrackWall.Material.Gbx";
 
 pub use gearbox_engine::vehicle::Car;
 
+/// The shapes of the catalog.
+enum Surfaces {
+    Read(Vec<Surface>),
+    Stored { store: Arc<Store>, read: Vec<OnceLock<Surface>> },
+}
+
+impl Surfaces {
+    fn len(&self) -> usize {
+        match self {
+            Self::Read(surfaces) => surfaces.len(),
+            Self::Stored { read, .. } => read.len(),
+        }
+    }
+
+    fn get(&self, number: usize) -> &Surface {
+        match self {
+            Self::Read(surfaces) => &surfaces[number],
+            // Without a shape the car would fall through the track, so this ends the loading.
+            Self::Stored { store, read } => read[number].get_or_init(|| {
+                store.surface(number).unwrap_or_else(|error| panic!("shape {number}: {error:#}"))
+            }),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Assets {
     pub dir: PathBuf,
     pub index: Index,
-    surfaces: Arc<Vec<Surface>>,
+    surfaces: Arc<Surfaces>,
     extra_surfaces: Vec<Surface>,
     by_name: HashMap<String, Vec<String>>,
     item_files: HashMap<String, Vec<String>>,
@@ -182,14 +209,27 @@ impl Assets {
         let assets = match cached.as_ref() {
             Some((old_key, assets)) if *old_key == key => assets.clone(),
             _ => {
-                let catalog = crate::catalog::crawl_cached(set, filters, &crate::install::cache_dir())?;
-                let assets = Arc::new(Self::from_catalog(catalog));
+                let assets = Arc::new(match &set.store {
+                    Some(store) => Self::from_store(store)?,
+                    None => Self::from_catalog(crate::catalog::crawl_cached(
+                        set,
+                        filters,
+                        &crate::install::cache_dir(),
+                    )?),
+                });
                 *cached = Some((key, assets.clone()));
                 assets
             }
         };
         drop(cached);
         Ok(Assets::clone(&assets))
+    }
+
+    /// The catalog that a store has ready, whose shapes are read when something needs them.
+    fn from_store(store: &Arc<Store>) -> Result<Self> {
+        let assets = Self::from_catalog(Catalog { index: store.catalog()?, surfaces: Vec::new() });
+        let read = (0..store.surface_count()).map(|_| OnceLock::new()).collect();
+        Ok(Self { surfaces: Arc::new(Surfaces::Stored { store: store.clone(), read }), ..assets })
     }
 
     pub fn from_catalog(cat: Catalog) -> Self {
@@ -207,16 +247,15 @@ impl Assets {
             dir: PathBuf::new(),
             item_files: item_files(&cat.index),
             index: cat.index,
-            surfaces: Arc::new(cat.surfaces),
+            surfaces: Arc::new(Surfaces::Read(cat.surfaces)),
             extra_surfaces: Vec::new(),
             by_name,
         }
     }
 
     pub fn open(dir: &Path) -> Result<Assets> {
-        let index: Index =
-            serde_json::from_slice(&std::fs::read(dir.join("index.json")).context("index.json")?)?;
-        let b = std::fs::read(dir.join("surfaces.bin")).context("surfaces.bin")?;
+        let index: Index = serde_json::from_slice(&fs::read(dir.join("index.json")).context("index.json")?)?;
+        let b = fs::read(dir.join("surfaces.bin")).context("surfaces.bin")?;
         let mut reader = gearbox_gbx::reader::Reader::new(&b);
         ensure!(reader.bytes(MAGIC.len())? == MAGIC, "surfaces.bin: bad magic");
         let n = reader.u32()? as usize;
@@ -234,7 +273,7 @@ impl Assets {
 
     pub fn surface(&self, id: usize) -> &Surface {
         if id < self.surfaces.len() {
-            &self.surfaces[id]
+            self.surfaces.get(id)
         } else {
             &self.extra_surfaces[id - self.surfaces.len()]
         }

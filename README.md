@@ -21,6 +21,9 @@ tool-assisted speedruns (TAS) in the editor.
   speeds, whole routes.
 - **Editor.** A macOS app to drive, scrub, set goals, run searches and compare
   runs against replays and ghosts.
+- **Player.** Load a map and drive it with the keyboard or a controller, drawn with
+  the models, textures, skies, light, car skin, fonts and menus in your packs, on
+  Linux, Windows and macOS.
 - **GBX.** Reads maps, replays and ghosts, and the game's packs.
 
 ## Fair play
@@ -68,12 +71,125 @@ gearbox golden check                      # the engine against the reference tra
 
 `gearbox --help` lists every command.
 
+The player:
+
+```sh
+cargo run --release -p gearbox-player                     # start at the home screen
+cargo run --release -p gearbox-player -- MyMap.Map.Gbx    # drive this one
+```
+
+| | Keyboard | PS5 controller |
+|---|---|---|
+| Accelerate, brake | Up, Down or W, S | R2, L2 or Cross, Square |
+| Steer | Left, Right or A, D | Left stick or D-pad |
+| Respawn, restart | Enter, Delete | Triangle, Circle |
+| Camera | 1, 2, 3 or C | R1 |
+| Everybody's times | Tab | L1 |
+| Pause | Esc | Options |
+
+The first start asks for your name and country. Settings > Gearbox changes them.
+Other controllers use the buttons in the same places. F11 is full screen.
+Before the first checkpoint a respawn starts the race again.
+
+PLAY > LOCAL > PLAY A TRACK opens the track browser with your Trackmania maps and
+downloads. Type there to search in all folders. AGAINST REPLAY does the same
+for replays, and races against the one you choose. HOTSEAT lets two to
+eight players take turns with one controller. SPLITSCREEN
+lets two or four drive at once, in the game's own modes: the controllers
+belong to the first players, and the keyboard to the next one. LOCAL NETWORK drives with
+others on the same network: open a server for up to 16 players, or join one. It finds Gearbox servers and
+Trackmania dedicated servers by itself; if a firewall hides one, type its address (port 2350, TCP
+and UDP). Trackmania can't join Gearbox's own server. To play with it too, unpack Nadeo's free dedicated
+server into `gearbox/trackmania-server` in your data folder and choose ... AND WITH TRACKMANIA: Gearbox then
+starts that server with your track. Your best run
+drives along as a ghost. The player only counts runs driven in it, and keeps the best ones as inputs in `gearbox` in your data folder (`~/.local/share` on Linux). SAVE REPLAY
+after a finish writes a `.Replay.Gbx` file with the map inside to `gearbox/replays`, which AGAINST
+REPLAY lists too. The file says that Gearbox made it and that it can't be validated. The menus show your own car skin and suit.
+
+The game's music plays in the menus and on the track, once you turn it up in the settings.
+
+CREATE has the GARAGE, with the skins in the game's `Skins/Models/CarSport` folder and the look of
+your driver.
+
+The menus and the races are the game's own: Gearbox runs the ManiaScript in your packs, so everything over the
+track, the pause, the table of times and the rules of each mode look and work as in Trackmania. That includes
+the ghosts for the medals of a campaign, splitscreen, hotseat and races on the local network, where the host
+finds the next track under ADVANCED OPTIONS > MANAGE SERVER in the pause. The settings are the game's
+too, without what would do nothing here and with a Gearbox tab for the rest. The garage and the list of
+servers on the local network are Gearbox's own pages, and the editors and online rooms can't be opened. Medals, and the campaign tracks that they unlock, come from your times in Gearbox.
+
+PLAY and CLUBS also show what is on Nadeo's servers, to look at and to drive alone: the track of the day,
+weekly tracks, all seasonal campaigns, club campaigns, the tracks of online rooms, cups, rankings and the
+world's records, which appear beside the medals during a race too. This needs a
+[service account](https://www.trackmania.com/player/service-account) in the file `tm_service.env` in your
+home folder, or in the one that `GEARBOX_SERVICE_ACCOUNT` names:
+
+```sh
+USER=the account's login
+PASS=its password
+API_ID=the identifier of an application
+API_SECRET=its secret
+```
+
+Gearbox only reads: it never sends times or changes anything, and asks at most twice a second. That is also why
+the menus show no trophies and no global rank. The account
+belongs to your Ubisoft account, so keep the file to yourself (`chmod 600 ~/tm_service.env`). The last
+two lines are optional: they show the names of players, and come from an application that you register at
+[api.trackmania.com](https://api.trackmania.com). Downloaded tracks are kept in
+`gearbox/nadeo` in your cache folder, at most 100.
+
+Openplanet plugins run in the player, on the desktop and in a browser. F3 opens Openplanet's menus, with
+the Plugin Manager and the other plugins that come with your installation of Openplanet. The Plugin Manager
+installs plugins from openplanet.dev; the settings show why a plugin can't run: those that need
+the game's memory, Nadeo's servers or the map editor don't. The player has its own plugins folder,
+`gearbox/openplanet` in your data folder, and never changes Openplanet's.
+Openplanet > Copy my plugins from Trackmania brings over the ones you have there.
+Settings > Gearbox turns all plugins off.
+
+ManiaExchange can browse, play and download tracks. Plugins can only read from the exchange
+sites, `openplanet.dev`, `api.github.com` and `assets.xk.io`, where Modless Skids gets its pictures.
+Tracks played from the exchange are kept in Gearbox's data folder. Its download button puts them in
+Trackmania's `Maps/Downloaded`, where plugins can add files but never change any.
+Modless Skids changes the marks and smoke of the tires here too.
+
+Signs can show pictures that a map's author keeps on a website. The player downloads them when the
+map loads, from any public site that the map names, and only keeps files with the checksum in the map.
+Settings > System > Custom signs turns this off.
+
+Settings > Gearbox > Ray tracing adds soft shadows, light that bounces between surfaces, glowing lamps and
+reflections of the track and the cars. It needs a graphics card with ray tracing, takes up to twice as
+long per frame, and is off at first. Splitscreen and the browser always draw without it.
+
+The settings change these keys and buttons, the stick, the sound, the picture and
+the color of the snow, rally and desert cars, once you apply them.
+Building on Linux needs the headers of libudev (`libudev-dev` or `systemd-devel`)
+and ALSA (`libasound2-dev` or `alsa-lib-devel`). The windows of the plugins need a C++ compiler.
+
 The editor:
 
 ```sh
 cargo run --release -p gearbox-editor                     # run it
 cargo run --release -p gearbox-editor -- bundle --install # install Gearbox.app in ~/Applications
 ```
+
+## Play in a browser
+
+The player also runs in Chrome and Edge, with Openplanet plugins. It reads the game's files from a server
+on the same computer, from a smaller copy of your packs (about 1.1 GB instead of 6.8 GB). Pictures and models
+in it lose a little detail that is hard to see; the physics doesn't change.
+
+```sh
+gearbox web pack                # once, and after updates of the game; ffmpeg makes the music smaller
+apps/player/web/build.sh        # builds the page; the script tells what it needs
+gearbox web serve               # then open http://localhost:8321
+```
+
+Browsers don't let a page read most other sites, so the server fetches what plugins ask for, only from the
+sites they may read, and keeps the answers in `gearbox/web` in your cache folder: pictures for 30 days, the
+rest for five minutes. It also asks Nadeo's servers for the page, which never sees the service account. The page needs `clang` for the windows of the plugins.
+
+The server answers only this computer, and shares your maps, replays and skins read-only. The game's files
+belong to Nadeo: don't put them on a public server.
 
 ## Crates
 
@@ -85,9 +201,13 @@ cargo run --release -p gearbox-editor -- bundle --install # install Gearbox.app 
 | `gearbox-packs` | the game's packs: blocks, items, materials, cars |
 | `gearbox-run` | input timelines and playback of replays and ghosts |
 | `gearbox-net` | driving network inference and observations |
+| `gearbox-lan` | races on a local network: the client, which also joins Trackmania's dedicated server, our server, and starting Trackmania's |
 | `gearbox-search` | the editor's optimizer and setup sweeps |
+| `gearbox-render` | the 3D view: pack visuals, cars, cameras and the wgpu renderer |
+| `gearbox-platform` | files, threads and clocks, on computers and in browsers |
 | `gearbox-trace` | reference traces and the per-tick comparison |
 | `gearbox-cli` | the `gearbox` command |
+| `gearbox-player` | the player |
 | `gearbox-editor` | the editor (macOS) |
 
 ## Contributing

@@ -1,7 +1,11 @@
 use super::{
     Tuning, Vehicle,
     flags::EffectFlags,
-    forces::common::{EPS, KMH, PedalMode},
+    forces::{
+        ForceGeometry,
+        common::{EPS, KMH, PedalMode},
+        surface::dirty_delay_ms,
+    },
 };
 use crate::race::countdown::{ControlFlags, ControlPhase};
 use crate::{
@@ -311,6 +315,7 @@ struct Changes {
 pub fn surface_effects(
     vehicle: &mut Vehicle,
     tuning: &Tuning,
+    geometry: &ForceGeometry,
     forward_speed: f32,
     tick: u32,
     dt: f32,
@@ -351,7 +356,8 @@ pub fn surface_effects(
         controls(vehicle, effects, speed, &mut bits, &mut changes);
         slow_motion(vehicle, effects, tuning, tick, &mut changes);
     }
-    fragile_wheels(vehicle, tuning, tick, dt);
+    fragile_wheels(vehicle, tuning, geometry, tick, dt);
+    vehicle.update_brake_fade(tuning, geometry, forward_speed, tick);
     rescale_turbo(vehicle, tuning, tick, start);
     let (boost_changed, boost_ended) = if tuning.turbo_boost_enabled != 0 {
         vehicle.update_boost(tuning, tick, dt, effects)
@@ -634,7 +640,7 @@ fn slow_motion(
     }
 }
 
-fn fragile_wheels(vehicle: &mut Vehicle, tuning: &Tuning, tick: u32, dt: f32) {
+fn fragile_wheels(vehicle: &mut Vehicle, tuning: &Tuning, geometry: &ForceGeometry, tick: u32, dt: f32) {
     if tuning.special_material_enabled == 0 {
         return;
     }
@@ -653,10 +659,16 @@ fn fragile_wheels(vehicle: &mut Vehicle, tuning: &Tuning, tick: u32, dt: f32) {
                 if next >= tuning.fragility_minimum { minss(next, 1.0) } else { tuning.fragility_minimum };
         }
     }
+    vehicle.most_dirty_wheels = vehicle.most_dirty_wheels.max(hits);
     if hits != 0 {
         vehicle.thrust_boost_elapsed = hits;
     } else if vehicle.thrust_boost_until == u32::MAX {
-        vehicle.thrust_boost_until = tuning.fragility_delay_ms.wrapping_add(tick);
+        vehicle.thrust_boost_until =
+            tuning.fragility_delay_ms.wrapping_add(tick).wrapping_add(dirty_delay_ms(vehicle, geometry));
+    } else if tick > vehicle.thrust_boost_until
+        && vehicle.wheels.iter().filter(|wheel| wheel.contact != 0).count() >= CLEAN_WHEELS
+    {
+        vehicle.most_dirty_wheels = 0;
     }
 }
 
@@ -759,6 +771,8 @@ const FREE_WHEELING_PADS: [u8; 3] = [
 const NO_GRIP_PADS: [u8; 1] = [crate::surface::NO_GRIP];
 const NO_STEERING_PADS: [u8; 1] = [crate::surface::NO_STEERING];
 const NO_BRAKES_PADS: [u8; 1] = [crate::surface::NO_BRAKES];
+/// Wheels that must be on the ground for the tyres to count as clean again.
+const CLEAN_WHEELS: usize = 3;
 const WHEEL_METER_GROUND: [u8; 3] = [crate::surface::SNOW, crate::surface::SAND, crate::surface::GRASS];
 
 #[cfg(test)]

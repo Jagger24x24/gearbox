@@ -36,6 +36,8 @@ pub struct Player {
     pub spawned_at: u32,
     pub window_end: u32,
     pub replay_seed: u32,
+    /// The run is from before the December 2026 game, whatever its seed says.
+    pub is_older_game: bool,
     pub entity: u32,
     pub seat_entity: u32,
     pub override_entity: u32,

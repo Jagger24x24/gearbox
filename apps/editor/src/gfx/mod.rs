@@ -1,3 +1,3 @@
 pub mod compositor;
-pub mod mesh;
+pub use gearbox_render::mesh;
 pub mod renderer;

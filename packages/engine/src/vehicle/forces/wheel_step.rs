@@ -31,6 +31,11 @@ pub fn wheel_visual(ctx: &mut ForceCtx<'_>, index: usize, speed: f32) {
         wheel.contact_normal_z *= inverse;
     }
     visual_steering(ctx, index, speed);
+    suspension_pose(ctx, index);
+}
+
+/// Moves a wheel up or down on its spring.
+pub(super) fn suspension_pose(ctx: &mut ForceCtx<'_>, index: usize) {
     visual_suspension(ctx, index);
     if let Some(transform_index) = ctx.geometry.wheels[index].transform_index {
         ctx.wheel_transforms[transform_index] = ctx.vehicle.wheel_poses[index].transform;

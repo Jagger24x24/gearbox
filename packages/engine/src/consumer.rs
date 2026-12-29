@@ -1,4 +1,4 @@
-use crate::collision::{Geometry, ItemFlags, Lists, QueryFilter, Ray};
+use crate::collision::{Geometry, ItemFlags, Lists, QueryFilter, Ray, RayHit, SkipMaterial};
 use crate::dyna::BodyHandle;
 use crate::race::WaypointFlags;
 use crate::vehicle::{spawn, vis};
@@ -103,6 +103,47 @@ impl Session {
         items.into_values().collect()
     }
 
+    /// How high the water stands where `point` is, if there is any from `depth` below it to just above.
+    pub fn water_surface(&self, point: Vec3, depth: f32) -> Option<f32> {
+        const ABOVE: f32 = 2.0;
+        const HIGHEST: f32 = 64.0;
+        let water = crate::water::WaterManager::new(&self.world.water);
+        let bottom = Vec3::new(point.x, point.y - depth, point.z);
+        let mut above = ABOVE;
+        loop {
+            let mut surface = 0.0;
+            if !water.query(bottom, depth + above, Some(&mut surface), None) {
+                return None;
+            }
+            // Water that fills all of the space that was searched reaches higher.
+            if surface < point.y + above - crate::water::LAYER_MARGIN * 10.0 || above >= HIGHEST {
+                return Some(surface);
+            }
+            above *= 2.0;
+        }
+    }
+
+    /// The first of the track's surfaces in `layers` along a ray that ends at `origin + direction`.
+    pub fn cast_static(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        layers: u32,
+        skip_material: SkipMaterial,
+    ) -> Option<RayHit> {
+        self.state.collision_world[self.config.manager].raycast(
+            Geometry::new(&self.world, &self.state),
+            Ray { origin, direction },
+            QueryFilter {
+                skip_material,
+                lists: Lists::SURFACES,
+                layers,
+                excluded_flags: ItemFlags::from_bits(layers),
+                ..Default::default()
+            },
+        )
+    }
+
     pub fn pick_static(&self, origin: Vec3, direction: Vec3) -> Option<StaticHit> {
         if !origin.to_array().iter().chain(&direction.to_array()).all(|v| v.is_finite())
             || direction == Vec3::ZERO
@@ -111,16 +152,7 @@ impl Session {
         }
         const WHEEL_RAY_MASK: u32 = 0x12_8002;
         let geometry = Geometry::new(&self.world, &self.state);
-        let hit = self.state.collision_world[self.config.manager].raycast(
-            geometry,
-            Ray { origin, direction },
-            QueryFilter {
-                lists: Lists::SURFACES,
-                layers: WHEEL_RAY_MASK,
-                excluded_flags: ItemFlags::from_bits(WHEEL_RAY_MASK),
-                ..Default::default()
-            },
-        )?;
+        let hit = self.cast_static(origin, direction, WHEEL_RAY_MASK, SkipMaterial::NONE)?;
         let item = geometry.entry(hit.entry).item.and_then(ItemId::static_item)?;
         Some(StaticHit {
             point: hit.point,

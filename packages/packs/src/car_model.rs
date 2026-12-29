@@ -46,7 +46,8 @@ fn head(buf: &[u8]) -> Result<GbxHead> {
 
 fn skeleton(r: &mut Reader<'_>) -> Result<Skeleton> {
     ensure!(r.u32()? == 0x090ba000, "skeleton chunk");
-    ensure!(r.u32()? == 20, "unsupported skeleton version");
+    let version = r.u32()?;
+    ensure!(matches!(version, 14 | 20), "unsupported skeleton version {version}");
     r.id()?;
     let n = r.u16()? as usize;
     ensure!(n < 1024, "skeleton joint count {n}");
@@ -55,11 +56,22 @@ fn skeleton(r: &mut Reader<'_>) -> Result<Skeleton> {
     for _ in 0..n {
         names.push(r.id()?.context("null joint name")?);
         r.i16()?;
+        if version == 14 {
+            // The same place again, as a turn and an offset.
+            r.skip(7 * 4)?;
+        }
         let mut t = [0; 12];
         for v in &mut t {
             *v = r.u32()?;
         }
         transforms.push(t);
+    }
+    if version == 14 {
+        r.skip(4 * 4)?;
+        let n = r.u32()? as usize;
+        r.skip(n + 2 * 4)?;
+        ensure!(r.u32()? == FACADE, "skeleton end");
+        return Ok(Skeleton { names, transforms });
     }
     ensure!(r.u32()? == 0, "unsupported skeleton joint expression path");
     ensure!(r.u32()? == 0, "unsupported skeleton sockets");
@@ -142,7 +154,10 @@ impl Archive<'_> {
         shape.rear_half_track = self.r.f32()?;
         shape.wheel_radius = [self.r.f32()?, self.r.f32()?];
         shape.wheel_width = [self.r.f32()?, self.r.f32()?];
-        ensure!(self.r.u32()? == 0, "unsupported shape identifier array");
+        // The spheres that keep an older car afloat: a place and a radius each.
+        let floats = self.r.u32()?;
+        ensure!(floats <= 16, "float count {floats}");
+        self.r.skip(floats as usize * 16)?;
         shape.water_bounds = self.bounds()?;
         self.r.skip(4 * 16)?;
         ensure!(self.r.u32()? == u32::MAX, "unsupported auxiliary collision");
@@ -171,23 +186,32 @@ pub fn load(packs: &PackSet, car: &str) -> Result<CarModel> {
     ensure!(h.class_id == 0x090ea000, "not vehicle model");
     let mut a = Archive { r: Reader::new(&bytes), h, path, packs };
     a.r.skip(a.h.body_start)?;
-    ensure!(a.r.u32()? == 0x090ea003, "vehicle tuning chunk");
+    let mut material_paths = [None, None];
+    let mut id = a.r.u32()?;
+    if id == 0x090ea002 {
+        let index = a.r.u32()?;
+        material_paths[0] = Some(a.h.ref_path(path, index).context("material reference")?);
+        id = a.r.u32()?;
+    }
+    ensure!(id == 0x090ea003, "vehicle tuning chunk");
     let ti = a.r.u32()?;
     let tuning_path = a.h.ref_path(path, ti).context("tuning reference")?;
     ensure!(a.r.u32()? == 0x090ea008, "vehicle shape chunk");
-    ensure!(a.r.u32()? == 14, "unsupported vehicle model version");
+    let version = a.r.u32()?;
+    ensure!(matches!(version, 9 | 14), "unsupported vehicle model version {version}");
     a.r.u32()?;
     let (shape, wheels, collision) = a.shape()?;
     ensure!(a.r.u32()? == 0, "unsupported extra physics model objects");
     let n = a.r.u32()? as usize;
     ensure!(n == 0, "unsupported additional contact definitions");
-    a.r.u32()?;
-    ensure!(a.r.u32()? == 0x090ea009 && a.r.u32()? == 1, "material reference chunk");
-    let mut material_paths = [None, None];
-    for p in &mut material_paths {
-        let idx = a.r.u32()?;
-        if idx != u32::MAX {
-            *p = Some(a.h.ref_path(path, idx).context("material reference")?);
+    if version == 14 {
+        a.r.u32()?;
+        ensure!(a.r.u32()? == 0x090ea009 && a.r.u32()? == 1, "material reference chunk");
+        for p in &mut material_paths {
+            let idx = a.r.u32()?;
+            if idx != u32::MAX {
+                *p = Some(a.h.ref_path(path, idx).context("material reference")?);
+            }
         }
     }
     ensure!(a.r.u32()? == FACADE && a.r.remaining() == 0, "model trailing data at {:x}", a.r.pos());

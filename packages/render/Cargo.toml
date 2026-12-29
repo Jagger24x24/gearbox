@@ -1,0 +1,32 @@
+[package]
+name = "gearbox-render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+description = "The 3D view: pack visuals, cars, cameras and the wgpu scene renderer"
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.34"
+image = { version = "0.25", default-features = false, features = ["webp"] }
+image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image"] }
+pollster = "1"
+wgpu = { version = "31", default-features = false, features = ["wgsl"] }
+gearbox-engine = { path = "../engine" }
+gearbox-platform = { path = "../platform" }
+gearbox-gbx = { path = "../gbx" }
+gearbox-packs = { path = "../packs" }
+gearbox-search = { path = "../search" }
+
+[dev-dependencies]
+gearbox-run = { path = "../run" }
+gearbox-world = { path = "../world" }
+
+[lints]
+workspace = true

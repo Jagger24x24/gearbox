@@ -2,6 +2,7 @@ mod auxiliary;
 mod contacts;
 mod geometry;
 mod model;
+mod modern;
 mod vehicle;
 
 use anyhow::{Context, Result, ensure};
@@ -48,15 +49,31 @@ impl CarAssets {
     }
 
     pub fn load(packs: &PackSet, car: Car, world: &mut World, state: &mut State) -> Result<Self> {
+        ensure!(
+            !car.is_classic() || packs.loose_file(&format!("Vehicles/Skins/{}.zip", car.name())).is_some(),
+            "the {} needs the Black Market files in Trackmania's GameData folder",
+            car.name()
+        );
         let source = car_model::load(packs, car.name())?;
         let decoded = gearbox_packs::tuning::decode(&packs.read_path(&source.tuning_path)?)?;
         let index = decoded.active;
         let fluid = decoded.fluid(index)?;
-        let tunings = decoded.tunings;
+        let mut tunings = decoded.tunings;
+        if car.is_classic() {
+            modern::effects(packs, car, &mut tunings[index])?;
+        }
         let tuning = &tunings[index];
-        ensure!(matches!(tuning.model_kind, 0..=2 | 5), "unsupported car force model {}", tuning.model_kind);
+        ensure!(
+            matches!(tuning.model_kind, 0..=2 | 5 | 6),
+            "unsupported car force model {}",
+            tuning.model_kind
+        );
         let shape = source.shape.clone();
-        let auxiliary = auxiliary::build(source.auxiliary())?;
+        let auxiliary = if car.is_classic() {
+            auxiliary::build(&modern::surfaces(packs, car, source.auxiliary())?)?
+        } else {
+            auxiliary::build(source.auxiliary())?
+        };
         let prepared = model::prepare(&source, &shape, tuning, &auxiliary, world, state)?;
         Ok(Self {
             car,

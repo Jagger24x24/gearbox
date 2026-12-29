@@ -143,6 +143,7 @@ impl Session {
     }
 
     fn post(&mut self, now: u32) {
+        self.events.clear();
         let model = self.config.model(self.vehicle.model_choice);
         let mut context = post::Context {
             tuning: &model.assets.tuning,
@@ -154,7 +155,7 @@ impl Session {
             dt: DT,
             rng: &mut self.rng,
             parts_count: 0,
-            events: None,
+            events: Some(&mut self.events),
         };
         post::post(&mut self.vehicle, &mut context, self.config.recent_event_duration, false);
     }

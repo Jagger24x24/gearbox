@@ -16,6 +16,7 @@ use gearbox_engine::{
     world_water::Water,
 };
 use gearbox_packs::packs::PackSet;
+use gearbox_platform::fs;
 use std::sync::Arc;
 
 const RECENT_EVENT_DURATION_MS: u32 = 100;
@@ -136,6 +137,7 @@ impl<'a> Prepared<'a> {
             seed: options.seed,
             input: Default::default(),
             applied: Default::default(),
+            events: Vec::new(),
             respawns: None,
         })
     }
@@ -267,7 +269,7 @@ fn session_config(
 }
 
 pub fn open_file(map: &std::path::Path, packs: &std::path::Path, options: OpenOptions) -> Result<Session> {
-    let map = gearbox_gbx::Map::parse(&std::fs::read(map)?)?;
+    let map = gearbox_gbx::Map::parse(&fs::read(map)?)?;
     let packs = PackSet::open(packs)?;
     open(&map, &packs, options)
 }

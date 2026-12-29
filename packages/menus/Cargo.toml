@@ -1,0 +1,23 @@
+[package]
+name = "gearbox-menus"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+description = "Runs the game's own menu scripts and says what to draw"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+gearbox-maniascript = { path = "../maniascript" }
+gearbox-platform = { path = "../platform", features = ["internet"] }
+
+[dev-dependencies]
+gearbox-packs = { path = "../packs" }
+
+[lints]
+workspace = true

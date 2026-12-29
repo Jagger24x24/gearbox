@@ -26,6 +26,7 @@ mod entry;
 pub mod grip;
 pub mod model1;
 pub mod model5;
+pub mod model6;
 pub mod pivot;
 pub mod wheel_step;
 pub use entry::compute_forces;

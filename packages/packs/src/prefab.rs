@@ -237,12 +237,13 @@ impl Ctx<'_> {
 
     pub fn prefab(&self, r: &mut Reader) -> Result<Prefab> {
         let version = r.u32()?;
-        ensure!((9..=11).contains(&version), "prefab version {version}");
+        ensure!((3..=11).contains(&version), "prefab version {version}");
         r.skip(8)?;
         let url = r.string()?;
         r.i32()?;
         let n = r.u32()? as usize;
         ensure!(n < 1 << 16, "bad ent count {n}");
+        ensure!(version >= 9 || n == 0, "contents of a version {version} prefab");
         r.i32()?;
         let mut ents = Vec::with_capacity(n);
         for _ in 0..n {

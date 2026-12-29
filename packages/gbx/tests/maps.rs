@@ -41,3 +41,26 @@ fn declared_body_size_must_match_decompressed_bytes() {
     file[at] ^= 1;
     assert!(Container::parse(&file).is_err());
 }
+
+/// Give a map an empty header, like the maps inside replays have.
+fn without_header(file: &[u8]) -> Vec<u8> {
+    // The size of the header's data follows the magic, the version, four format letters and the class.
+    let size_at = 3 + 2 + 4 + 4;
+    let size = u32::from_le_bytes(file[size_at..size_at + 4].try_into().unwrap()) as usize;
+    [&file[..size_at], &[0; 4], &file[size_at + 4 + size..]].concat()
+}
+
+#[test]
+fn a_map_without_a_header_is_read_from_its_body() {
+    for file in [SIMPLE, PLASTIC] {
+        let expected = MapHeader::read(file).unwrap();
+        let bare = without_header(file);
+        assert_eq!(MapHeader::read(&bare).unwrap().name, None);
+        let found = MapHeader::read_or_parse(&bare).unwrap();
+        assert_eq!(found.name, expected.name);
+        assert_eq!(found.uid, expected.uid);
+        assert_eq!(found.author_time_ms, expected.author_time_ms);
+        assert!(found.medal_times_ms.is_some());
+        assert_eq!(found.medal_times_ms, expected.medal_times_ms);
+    }
+}
