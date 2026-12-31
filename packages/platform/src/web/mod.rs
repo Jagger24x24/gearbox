@@ -2,6 +2,7 @@ mod fetch;
 pub mod fs;
 pub mod internet;
 mod memory;
+pub mod own_server;
 pub mod page;
 pub mod thread;
 

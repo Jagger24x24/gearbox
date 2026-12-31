@@ -4,10 +4,13 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use gearbox_maniascript::{Object, Symbol, Value, json};
+use gearbox_platform::sites;
 
 use crate::world::{Wish, World};
 use crate::{Answer, Content, Folder, Question};
 
+/// What a request answers that would change something.
+const REFUSED: i32 = 403;
 /// The title's functions that the program does something for.
 const TITLE_WISHES: [&str; 14] = [
     "PlayMap",
@@ -30,20 +33,25 @@ fn text(arguments: &[Value], at: usize) -> Rc<str> {
     arguments.get(at).map(Value::text).unwrap_or_default()
 }
 
+/// A request that has this status already, or 0 while its answer is on the way.
+fn new_request(world: &mut World, address: &str, status: i32) -> Value {
+    world.record(
+        "CHttpRequest",
+        [
+            ("Url", address.into()),
+            ("Result", "".into()),
+            ("StatusCode", Value::Integer(status)),
+            ("IsCompleted", Value::Bool(status != 0)),
+        ],
+    )
+}
+
 pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) -> Result<Value> {
     let class = object.class.as_str();
     match (class, name) {
         ("CHttpManager", "CreateGet") => {
             let address = text(arguments, 0);
-            let request = world.record(
-                "CHttpRequest",
-                [
-                    ("Url", Value::Text(address.clone())),
-                    ("Result", "".into()),
-                    ("StatusCode", Value::Integer(0)),
-                    ("IsCompleted", Value::Bool(false)),
-                ],
-            );
+            let request = new_request(world, &address, 0);
             let id = request.object().map_or(0, |request| request.id);
             match address.strip_prefix("file://") {
                 Some(path) => {
@@ -59,18 +67,18 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
             }
             Ok(request)
         }
+        // The only exception: a server of the user's own lets them into its rooms, and keeps their club tag.
+        ("CHttpManager", "CreatePost") if sites::is_order(&text(arguments, 0)) => {
+            let address = text(arguments, 0);
+            let request = new_request(world, &address, 0);
+            let id = request.object().map_or(0, |request| request.id);
+            ask(world, id, Question::Order(address.to_string()));
+            Ok(request)
+        }
         // Nothing of the account is ever changed: whatever isn't only read fails here.
         ("CHttpManager", "CreatePost" | "CreatePostFile" | "CreatePut" | "CreateDelete" | "CreatePatch") => {
             world.miss(format!("CHttpManager.{name}({})", text(arguments, 0)));
-            Ok(world.record(
-                "CHttpRequest",
-                [
-                    ("Url", Value::Text(text(arguments, 0))),
-                    ("Result", "".into()),
-                    ("StatusCode", Value::Integer(403)),
-                    ("IsCompleted", Value::Bool(true)),
-                ],
-            ))
+            Ok(new_request(world, &text(arguments, 0), REFUSED))
         }
         ("CHttpManager", "IsValidUrl") => {
             let address = text(arguments, 0);
@@ -99,6 +107,28 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
         ("CTaskResult_GetDisplayNameResult", "GetDisplayName") => {
             let known = world.field(object.id, "Names").get(&Value::Text(text(arguments, 0))).cloned();
             Ok(known.unwrap_or("".into()))
+        }
+        ("CUserV2Manager", "Tag_GetClubTagList") => {
+            let ids = arguments.last().map(Value::items).unwrap_or_default();
+            let ids = ids.iter().map(|id| id.text().to_string()).collect();
+            let task = new_task(world, "CTaskResult_ClubTagList");
+            ask(world, task.object().map_or(0, |task| task.id), Question::Tags(ids));
+            Ok(task)
+        }
+        ("CTaskResult_ClubTagList", "GetClubTag") => {
+            let known = world.field(object.id, "Tags").get(&Value::Text(text(arguments, 0))).cloned();
+            Ok(known.unwrap_or("".into()))
+        }
+        // Who keeps the tag hears of it by an order of its own.
+        ("CUserV2Manager", "Tag_SetClubTag") => {
+            let tag = text(arguments, 1);
+            world.outside.wear_club_tag(&tag);
+            for user in ["LocalUser", "MainUser"] {
+                world.set_manager(user, &[("ClubTag", (&*tag).into())]);
+            }
+            let task = new_task(world, "CTaskResult");
+            finish(world, task.object().map_or(0, |task| task.id), true);
+            Ok(task)
         }
         ("CDataFileMgr", "Map_NadeoServices_GetListFromUid") => {
             let ids = arguments.last().map(Value::items).unwrap_or_default();
@@ -138,8 +168,6 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
             ask(world, task.object().map_or(0, |task| task.id), Question::Folder(folder));
             Ok(task)
         }
-        // Nobody else reads what the player sees.
-        (_, "FilterProfanities") => Ok(Value::Text(text(arguments, 0))),
         ("CTitleControl", _) if TITLE_WISHES.contains(&name) => {
             let name = TITLE_WISHES.into_iter().find(|known| *known == name).unwrap_or_default();
             world.wishes.push(Wish::Title(name, arguments.to_vec()));
@@ -163,9 +191,8 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
             finish(world, task.object().map_or(0, |task| task.id), is_fine);
             Ok(task)
         }
-        // The records are known without loading them first, and the club tag stays what it is.
-        ("CScoreMgr", "Season_LoadScore" | "Season_LoadScoreList" | "Map_LoadPBScoreList")
-        | ("CUserV2Manager", "Tag_SetClubTag") => {
+        // The records are known without loading them first.
+        ("CScoreMgr", "Season_LoadScore" | "Season_LoadScoreList" | "Map_LoadPBScoreList") => {
             let task = new_task(world, "CTaskResult");
             finish(world, task.object().map_or(0, |task| task.id), true);
             Ok(task)
@@ -195,6 +222,10 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
 pub fn get(world: &mut World, object: Object, name: &str) -> Option<Value> {
     match (object.class.as_str(), name) {
         ("CHttpManager", "Requests") => Some(world.records_of("CHttpRequest")),
+        ("CVideo", "PlayLength") => {
+            let address = world.field(object.id, "Url").text().to_string();
+            Some(Value::Real(world.outside.video_seconds(&address)))
+        }
         ("CVideoManager", "Videos") => Some(world.records_of("CVideo")),
         ("CAudioManager", "Sounds") => Some(world.records_of("CAudioSource")),
         ("CInputManager", _) if name.starts_with("TimeSinceLatest") => {
@@ -264,6 +295,7 @@ pub fn answered(world: &mut World, record: u32, answer: Answer) {
     };
     match class {
         "CTaskResult_GetDisplayNameResult" => world.set_field(record, "Names", json::from_json(&body)),
+        "CTaskResult_ClubTagList" => world.set_field(record, "Tags", json::from_json(&body)),
         "CTaskResult_NSMapList" => {
             let maps = body.as_array().into_iter().flatten().map(|map| map_record(world, map)).collect();
             world.set_field(record, "MapList", Value::list(maps));
@@ -324,6 +356,15 @@ fn map_file(world: &mut World, map: &serde_json::Value) -> Value {
         ("CreatedWithGamepadEditor", Value::Bool(false)),
     ];
     world.record("CMapInfo", fields)
+}
+
+/// The campaigns that come with the game, all in one as scripts look for tracks by their ids.
+pub fn campaign(world: &mut World) -> Value {
+    let Some(tracks) = world.outside.campaign_tracks() else { return Value::Null };
+    let tracks = json::parse(&tracks).unwrap_or_default();
+    let tracks = tracks.as_array().into_iter().flatten().map(|track| map_file(world, track)).collect();
+    let group = world.record("CMapGroup", [("MapInfos", Value::list(tracks))]);
+    world.record("CCampaign", [("MapGroups", Value::list(vec![group]))])
 }
 
 fn replay_file(world: &mut World, replay: &serde_json::Value) -> Value {

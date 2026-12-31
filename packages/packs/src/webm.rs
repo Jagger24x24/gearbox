@@ -45,6 +45,12 @@ pub fn frames(video: &[u8]) -> Vec<Frame> {
     frames.found
 }
 
+/// How long a video is. The last picture stays for as long as the others do on average.
+pub fn length(frames: &[Frame]) -> Option<Duration> {
+    let last = frames.last()?.time;
+    Some(last + last / (frames.len() as u32 - 1).max(1))
+}
+
 #[derive(Default)]
 struct Frames {
     /// The number of the track with the pictures, for there may be sound too.

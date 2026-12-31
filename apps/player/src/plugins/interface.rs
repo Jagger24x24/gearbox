@@ -17,6 +17,11 @@ use winit::keyboard::KeyCode;
 use super::painter::{PICTURE, Painter, Vertex, WINDOWS};
 
 pub const FONT_SIZE: f32 = 16.0;
+/// How many units high the screen is for fingers, however many pixels it has.
+const TOUCHED_HEIGHT: f32 = 620.0;
+/// Rows that are high enough for a finger.
+const TOUCHED_PADDING: f32 = 8.0;
+const TOUCHED_SCROLL_BAR: f32 = 22.0;
 /// Text, accents, the Cyrillic letters, signs and the icons.
 static LETTERS: [ImWchar; 15] = [
     0x20, 0x17f, 0x370, 0x3ff, 0x400, 0x4ff, 0x2010, 0x205e, 0x20a0, 0x22ff, 0x25a0, 0x26ff, 0xe000, 0xf8ff,
@@ -176,6 +181,9 @@ pub struct Interface {
     /// The titles of the open table's columns, which are only drawn later.
     columns: Vec<String>,
     pub is_overlay_shown: bool,
+    /// Whether fingers use the windows, which makes them larger.
+    pub is_touched: bool,
+    scale: f32,
     pub notices: Vec<(String, String, [f32; 4], f32)>,
 }
 
@@ -337,6 +345,8 @@ impl Interface {
             open: Vec::new(),
             columns: Vec::new(),
             is_overlay_shown: false,
+            is_touched: false,
+            scale: 1.0,
             notices: Vec::new(),
         }
     }
@@ -369,7 +379,7 @@ impl Interface {
                         atlas,
                         data,
                         file.len() as i32,
-                        font.size,
+                        font.size * self.scale,
                         config,
                         letters.as_ptr(),
                     );
@@ -377,7 +387,7 @@ impl Interface {
                 add(config, &self.files[font.file], &LETTERS);
                 if let Some(icons) = &self.icons {
                     (*config).MergeMode = true;
-                    (*config).GlyphOffset = im2([0.0, (font.size * 0.1).round()]);
+                    (*config).GlyphOffset = im2([0.0, (font.size * self.scale * 0.1).round()]);
                     add(config, icons, &ICON_LETTERS);
                 }
                 ImFontConfig_destroy(config);
@@ -391,7 +401,16 @@ impl Interface {
         }
     }
 
+    /// How many pixels a unit of the windows has.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn begin(&mut self, painter: &mut Painter, size: [f32; 2], seconds: f32) {
+        let scale = if self.is_touched { (size[1] / TOUCHED_HEIGHT).max(1.0) } else { 1.0 };
+        self.has_new_fonts |= self.scale != scale;
+        self.scale = scale;
+        let size = size.map(|side| side / scale);
         if self.has_new_fonts {
             self.build_fonts(painter);
         }
@@ -399,6 +418,12 @@ impl Interface {
         unsafe {
             let io = &mut *igGetIO();
             io.DisplaySize = im2(size);
+            // The letters are as large as they are drawn, to stay sharp.
+            io.FontGlobalScale = 1.0 / scale;
+            if self.is_touched {
+                let style = &mut *igGetStyle();
+                (style.FramePadding.y, style.ScrollbarSize) = (TOUCHED_PADDING, TOUCHED_SCROLL_BAR);
+            }
             io.DeltaTime = seconds.max(1e-4);
             if !self.is_overlay_shown {
                 // Without the overlay the windows are only to look at.
@@ -431,9 +456,9 @@ impl Interface {
                     let clip = &command.ClipRect;
                     painter.drawing.add(
                         command.TextureId as usize,
-                        Some([clip.x, clip.y, clip.z, clip.w]),
+                        Some([clip.x, clip.y, clip.z, clip.w].map(|side| side * self.scale)),
                         corners.iter().map(|corner| Vertex {
-                            place: [corner.pos.x, corner.pos.y],
+                            place: [corner.pos.x, corner.pos.y].map(|side| side * self.scale),
                             at: [corner.uv.x, corner.uv.y],
                             inner: corner.col.to_le_bytes().map(|part| f32::from(part) / 255.0),
                             paint: PICTURE,
@@ -1525,7 +1550,7 @@ impl Interface {
 
     pub fn move_mouse(&mut self, [x, y]: [f32; 2]) {
         // SAFETY: the context exists, and events may come at any time on its thread.
-        unsafe { ImGuiIO_AddMousePosEvent(igGetIO(), x, y) };
+        unsafe { ImGuiIO_AddMousePosEvent(igGetIO(), x / self.scale, y / self.scale) };
     }
 
     pub fn press_mouse(&mut self, button: i32, is_down: bool) {

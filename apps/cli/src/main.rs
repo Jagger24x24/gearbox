@@ -5,6 +5,8 @@ const HELP: &str = "usage: gearbox [--game DIR] <command> [args]
   sandbox …            placement and picking (`gearbox sandbox --help`)
   probe MAP INPUTS CSV trick signatures along a run
   web <command>        the player in a browser (`gearbox web` lists them)
+  android <command>    the player on a phone (`gearbox android` lists them)
+  server …             your own records and rankings (`gearbox server --help`)
   golden <command>     golden traces (`gearbox golden` lists them)
 
 --game DIR uses the Trackmania folder (or its Packs folder) DIR for this run.
@@ -28,7 +30,9 @@ fn run() -> anyhow::Result<()> {
         "assets" => gearbox_cli::assets::main(args, game),
         "golden" => gearbox_cli::golden::main(args, game),
         "sandbox" => gearbox_cli::sandbox::main(args, game),
+        "server" => gearbox_cli::server::main(args, game),
         "web" => gearbox_cli::web::main(args, game),
+        "android" => gearbox_cli::android::main(args, game),
         "probe" => gearbox_cli::probe::main(args, game),
         "help" | "-h" | "--help" => {
             println!("{HELP}\n{}", gearbox_cli::gbx::USAGE.trim_start_matches("usage:").trim_end());

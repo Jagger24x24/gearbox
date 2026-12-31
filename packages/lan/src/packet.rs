@@ -31,14 +31,18 @@ pub enum Form {
     Cars = 18,
     /// The players and their times. Only our servers send it.
     Standings = 40,
+    /// The club tag of a player. Only our servers send it.
+    ClubTag = 41,
     Other = 255,
 }
 
 impl Form {
     fn from_number(number: u8) -> Self {
         use Form::*;
-        let known =
-            [Search, Found, Ping, Connection, Admin, TimeSync, Mode, Map, Race, NewPing, Cars, Standings];
+        let known = [
+            Search, Found, Ping, Connection, Admin, TimeSync, Mode, Map, Race, NewPing, Cars, Standings,
+            ClubTag,
+        ];
         known.into_iter().find(|&form| form as u8 == number).unwrap_or(Other)
     }
 

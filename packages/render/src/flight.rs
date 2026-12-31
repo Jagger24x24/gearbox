@@ -49,15 +49,20 @@ impl Flight {
     pub fn shot(&self) -> Shot {
         let has_begun = |take: &&CameraFlight| take.keys[0].time <= self.seconds;
         let take = self.takes.iter().rfind(has_begun).unwrap_or(&self.takes[0]);
-        let [x, y, z, pitch, yaw, roll, fov] = values_at(take, self.seconds);
-        // Its columns point to the left, up and ahead.
-        let turn = Mat3::from_euler(EulerRot::YXZ, yaw, pitch, roll);
-        Shot {
-            eye: self.base.transform_point3(Vec3::new(x, y, z)),
-            forward: self.base.transform_vector3(turn.z_axis),
-            up: self.base.transform_vector3(turn.y_axis),
-            fov,
-        }
+        shot_at(take, self.base, self.seconds)
+    }
+}
+
+/// What a take shows, whose keys are relative to `base`.
+pub fn shot_at(take: &CameraFlight, base: Mat4, seconds: f32) -> Shot {
+    let [x, y, z, pitch, yaw, roll, fov] = values_at(take, seconds);
+    // Its columns point to the left, up and ahead.
+    let turn = Mat3::from_euler(EulerRot::YXZ, yaw, pitch, roll);
+    Shot {
+        eye: base.transform_point3(Vec3::new(x, y, z)),
+        forward: base.transform_vector3(turn.z_axis),
+        up: base.transform_vector3(turn.y_axis),
+        fov,
     }
 }
 
@@ -123,6 +128,7 @@ fn standard() -> Vec<CameraFlight> {
         // Counted from the back, for the second take looks there and must not turn the long way.
         view: CameraView { position, angles: [(-up).asin(), PI + (-left).atan2(-ahead), 0.0], fov: 40.0 },
         is_free: true,
+        anchor: None,
     };
     [SIDE, NOSE].map(|seen| CameraFlight { curve: Curve::Timed, keys: seen.map(key).to_vec() }).to_vec()
 }
@@ -135,7 +141,7 @@ fn past_podium() -> Vec<CameraFlight> {
         let ahead = (MIDDLE - Vec3::from(eye)).normalize();
         // Both ends look towards the back, so the yaw counts from there and never turns the long way.
         let angles = [(-ahead.y).asin(), PI + (-ahead.x).atan2(-ahead.z), 0.0];
-        CameraKey { time, view: CameraView { position: eye, angles, fov: 45.0 }, is_free: true }
+        CameraKey { time, view: CameraView { position: eye, angles, fov: 45.0 }, is_free: true, anchor: None }
     };
     let keys = [(0.0, [-9.0, 2.6, 11.0]), (6.0, [0.0, 3.6, 13.5]), (12.0, [7.0, 4.4, 12.0])];
     vec![CameraFlight { curve: Curve::Even, keys: keys.map(key).to_vec() }]
@@ -150,6 +156,7 @@ mod tests {
             time,
             view: CameraView { position, angles, fov: 60.0 },
             is_free: true,
+            anchor: None,
         };
         CameraFlight { curve, keys: keys.iter().map(key).collect() }
     }

@@ -32,7 +32,7 @@ use crate::menu::{HomeItem, Menu, Popup};
 use crate::music::Scene;
 use crate::nadeo::{self, Pending, Records};
 use crate::network_page::{self, NetworkPage};
-use crate::online::{self, Guests, Online};
+use crate::online::{self, Guests, Online, Room};
 use crate::page_input::PageInput;
 use crate::play_page::{self, PlayPage};
 use crate::plugins::{self, Plugins, Wish};
@@ -55,6 +55,7 @@ use crate::sound::Sound;
 use crate::splitscreen::{self, Splitscreen};
 use crate::theme::{self, Art};
 use crate::title_bar::{self, TitleBar};
+use crate::touch::{self, Touch};
 use crate::track_browser::{self, Thumbnails};
 use crate::version;
 use crate::wardrobe::{Wardrobe, country_code};
@@ -100,6 +101,8 @@ pub enum Request {
     Quit,
     ToggleFullScreen,
     Minimize,
+    /// Show the keyboard that is part of the screen.
+    ShowKeyboard,
 }
 
 /// Everything but the window: it draws into any target of the renderer's color format.
@@ -107,6 +110,7 @@ pub struct Game {
     gpu: Gpu,
     hud: Hud,
     title_bar: TitleBar,
+    pub touch: Touch,
     /// Kept open for the pictures of the menus.
     art: Option<Arc<PackSet>>,
     /// The game's own menus, unless the packs are missing. They take the place of the home screen.
@@ -148,6 +152,10 @@ pub struct Game {
     asked_records: Option<Pending<Records>>,
     /// The place on a server.
     pub online: Option<Online>,
+    /// The way into a room, once the server tells it.
+    asked_room: Option<Pending<Room>>,
+    /// Whether the server that we are on, or on the way to, is a room of the player's own server.
+    is_in_room: bool,
     /// The race on our own server, while its next track is chosen.
     parked: Option<Box<World>>,
     pub screen: Screen,
@@ -219,7 +227,8 @@ impl Game {
         sound.follow_settings(&settings, true);
         let popup = settings.is_new().then(|| Popup::Setup(Setup::new()));
         // The tests that need them open them, as they ask the servers with the user's account.
-        let game_menu = art.clone().filter(|_| !cfg!(test)).map(|packs| GameMenu::new(install, packs, &gpu));
+        let game_menu =
+            art.clone().filter(|_| !cfg!(test)).map(|packs| GameMenu::new(install, packs, &gpu, &settings));
         let mut game = Self {
             version,
             hud,
@@ -230,6 +239,7 @@ impl Game {
             shows_tracks: false,
             plays_menu: false,
             title_bar: TitleBar::default(),
+            touch: Touch::default(),
             art,
             home: Home::load(install, &gpu, outfit),
             home_menu: Menu::new(&HomeItem::ALL),
@@ -263,6 +273,8 @@ impl Game {
             guests: Guests::default(),
             asked_records: None,
             online: None,
+            asked_room: None,
+            is_in_room: false,
             parked: None,
             screen: Screen::Home,
             error: None,
@@ -363,7 +375,7 @@ impl Game {
             Some(Popup::SaveReplay(_) | Popup::Setup(_)) => true,
             _ => false,
         };
-        if self.hud.is_fading() || is_blinking || self.title_bar.is_shown() {
+        if self.hud.is_fading() || is_blinking || self.title_bar.is_shown() || self.touch.is_busy() {
             return true;
         }
         // Plugins download and show things while the race is paused too.
@@ -467,6 +479,7 @@ impl Game {
 
     /// Where a race or a map that doesn't load leads back to.
     pub fn leave_track(&mut self) {
+        self.download = None;
         self.stop_scripts();
         if self.online.is_some() {
             return self.open_network(None);
@@ -718,6 +731,7 @@ impl Game {
         if event.pressed.is_some() || !idle || event.device == Device::Keyboard {
             self.device = event.device;
             self.hud.hides_hints = false;
+            self.touch.hides_driving = event.connected && event.number != touch::NUMBER;
         }
         // Only a new press of a real button can be bound or act during the race, not a
         // stick or a held direction that moves through a menu.
@@ -781,17 +795,26 @@ impl Game {
         self.game_menu.as_ref().is_some_and(|menu| !menu.is_shown() && !menu.is_broken())
     }
 
+    /// Open the track that was asked for, once it is here. The menus and races can both ask for one.
+    fn follow_download(&mut self) {
+        let Some(answer) = self.download.as_ref().and_then(Pending::take) else { return };
+        self.download = None;
+        let error = match answer {
+            Ok(track) => return self.load_listed(&track),
+            Err(error) => error,
+        };
+        gearbox_platform::log!("track: {error:#}");
+        if matches!(self.screen, Screen::Driving(_)) {
+            self.leave_track();
+        }
+        self.popup = Some(Popup::Notice(["THE TRACK COULDN'T", "BE DOWNLOADED"]));
+    }
+
     /// Do what the scripts of the game's menus want.
     fn follow_game_menu(&mut self, seconds: f32) {
-        if let Some(answer) = self.download.as_ref().and_then(Pending::take) {
-            self.download = None;
-            match answer {
-                Ok(track) => return self.load_listed(&track),
-                Err(error) => {
-                    gearbox_platform::log!("track: {error:#}");
-                    self.popup = Some(Popup::Notice(["THE TRACK COULDN'T", "BE DOWNLOADED"]));
-                }
-            }
+        // Who plays comes first, for the scripts ask only once.
+        if matches!(self.popup, Some(Popup::Setup(_))) {
+            return;
         }
         let Some(menu) = &mut self.game_menu else { return };
         for outcome in menu.follow(&mut self.hud, &self.settings, self.device, seconds) {
@@ -803,7 +826,7 @@ impl Game {
                     self.popup = Some(Popup::Notice(play_page::NO_NETWORK));
                 }
                 game_menu::Outcome::Sound(address, decibels) => self.sound.menu_plays(&address, decibels),
-                game_menu::Outcome::Link(address) => open_link(&address),
+                game_menu::Outcome::Link(address) => self.follow_link(&address),
                 game_menu::Outcome::Drive(tracks, mode) => {
                     (self.playlist, self.mode) = (tracks.into(), mode);
                     self.play_next();
@@ -1003,8 +1026,11 @@ impl Game {
         }
     }
 
-    /// Show the servers of this network, after leaving the one we were on.
+    /// Show the servers of this network, after leaving the one we were on. Rooms lead back to the menus.
     fn open_network(&mut self, error: Option<String>) {
+        if self.is_in_room {
+            return self.leave_room(error);
+        }
         self.leave_server();
         (self.race_menu, self.popup) = (None, None);
         self.network_page.open(&self.install.packs);
@@ -1033,13 +1059,47 @@ impl Game {
 
     fn leave_server(&mut self) {
         (self.online, self.parked) = (None, None);
+        (self.asked_room, self.is_in_room) = (None, false);
+    }
+
+    /// Follow a link of the scripts, to a page or to a room.
+    fn follow_link(&mut self, address: &str) {
+        let Some(room) = room_of(address) else { return open_link(address) };
+        self.leave_server();
+        self.is_in_room = true;
+        self.asked_room = Some(Pending::start(move || online::ask_room(&room)));
+        (self.race_menu, self.popup) = (None, None);
+        (self.network_page.waiting, self.network_page.error) = (Some("Joining the room ..."), None);
+        self.screen = Screen::Network;
+    }
+
+    /// Go through the door once the server has opened it.
+    fn follow_room(&mut self) {
+        let Some(room) = self.asked_room.as_ref().and_then(Pending::take) else { return };
+        self.asked_room = None;
+        let name = &self.settings.name;
+        match room.and_then(|room| Online::join_room(room, name, &self.install.packs)) {
+            Ok(online) => self.online = Some(online),
+            Err(error) => self.leave_room(Some(format!("{error:#}"))),
+        }
+    }
+
+    /// Go back to the menus, which tell if that wasn't the player's idea.
+    fn leave_room(&mut self, error: Option<String>) {
+        self.open_main_menu();
+        if let Some(error) = error {
+            gearbox_platform::log!("the room: {error}");
+            self.popup = Some(Popup::Notice(["YOU ARE NO LONGER", "IN THE ROOM"]));
+        }
     }
 
     fn follow_network_page(&mut self, outcome: network_page::Outcome) {
         match outcome {
             network_page::Outcome::Stay => {}
             // Leaving while it joins only stops that.
-            network_page::Outcome::Leave if self.online.is_some() => self.open_network(None),
+            network_page::Outcome::Leave if self.online.is_some() || self.is_in_room => {
+                self.open_network(None)
+            }
             network_page::Outcome::Leave => self.leave_page(Screen::Play),
             network_page::Outcome::Host(guests) => match online::check_host(guests) {
                 Ok(()) => {
@@ -1103,6 +1163,7 @@ impl Game {
 
     /// Hear what the server says, wherever the player is.
     fn follow_server(&mut self) {
+        self.follow_room();
         let race = match (&mut self.screen, &mut self.parked) {
             (Screen::Driving(world), _) | (_, Some(world)) => Some(&mut world.driver_mut().race),
             _ => None,
@@ -1662,12 +1723,13 @@ impl Game {
             self.load(&track.file);
         }
         self.follow_server();
+        self.follow_download();
         self.enter_loaded_map();
         self.end_race();
         self.sound.play_music(match &self.screen {
             Screen::Loading(_) => Scene::Silence,
             Screen::Driving(world) => world.music.clone(),
-            _ => Scene::Menu,
+            _ => self.game_menu.as_ref().map_or(Scene::Menu, GameMenu::music),
         });
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.hud.begin(size, seconds);
@@ -1699,14 +1761,14 @@ impl Game {
                     // This also finishes loading the car.
                     self.home.play_video(&self.gpu, &mut self.hud, 0.0);
                     if menu.shows_scene() {
-                        self.home.draw(&self.gpu, &mut self.hud, &mut encoder, seconds);
+                        self.home.draw(&self.gpu, &mut self.hud, &mut encoder, &self.settings, seconds);
                     }
                     menu.draw(&self.gpu, &mut self.hud, seconds);
                 }
             }
             Screen::Home => {
                 self.home.play_video(&self.gpu, &mut self.hud, seconds);
-                self.home.draw(&self.gpu, &mut self.hud, &mut encoder, seconds);
+                self.home.draw(&self.gpu, &mut self.hud, &mut encoder, &self.settings, seconds);
                 screens::home_scene(&mut self.hud);
                 let is_starting =
                     self.game_menu.as_ref().is_some_and(|menu| !menu.is_shown() && !menu.is_broken());
@@ -1729,6 +1791,9 @@ impl Game {
                 self.thumbnails.follow(&mut self.hud, &self.hotseat_page.in_view());
                 hotseat_page::draw(&mut self.hud, &self.hotseat_page, &self.thumbnails, self.device);
             }
+            Screen::Network if self.is_in_room => {
+                screens::loading(&mut self.hud, "Joining the room ...", self.shows_tracks);
+            }
             Screen::Network => {
                 self.network_page.follow();
                 network_page::draw(&mut self.hud, &self.network_page, self.device);
@@ -1737,7 +1802,7 @@ impl Game {
             Screen::Create => play_page::draw(&mut self.hud, &self.create_page, self.device),
             Screen::Garage(page) => {
                 page.follow(&mut self.hud, self.art.as_deref(), &self.wardrobe, &self.settings);
-                page.showroom.draw(&self.install, &self.gpu, &mut self.hud, seconds);
+                page.showroom.draw(&self.install, &self.gpu, &mut self.hud, &self.settings, seconds);
                 garage_page::draw(&mut self.hud, page, &self.wardrobe, &self.settings, self.device);
             }
             Screen::Loading(loading) => {
@@ -1791,6 +1856,7 @@ impl Game {
                     world.continue_match(Some(seconds));
                 }
                 if (is_driving || is_waiting) && !world.is_in_intro() {
+                    world.clips.draw(&mut self.hud, &self.settings.controls, self.device);
                     race_hud::draw(&mut self.hud, world, &self.settings, self.device);
                 }
                 if watches {
@@ -1812,6 +1878,8 @@ impl Game {
             screens::popup(&mut self.hud, popup, self.browser.sorting(), &self.settings, self.device);
         }
         self.title_bar.draw(&mut self.hud, &self.settings, is_driving, seconds);
+        let shown = self.shown_with_touch();
+        self.touch.draw(&mut self.hud, shown);
         self.hud.draw(&mut encoder, target, background);
         self.draw_plugins(&mut encoder, target, seconds);
         self.gpu.queue.submit([encoder.finish()]);
@@ -1860,6 +1928,7 @@ impl Game {
             screens::loading(&mut self.hud, &world.title, self.shows_tracks);
         } else if !has_popup {
             if has_car {
+                world.clips.draw(&mut self.hud, &self.settings.controls, self.device);
                 race_hud::draw_beside_scripts(&mut self.hud, world);
             }
             menu.draw_race(&self.gpu, &mut self.hud, seconds);
@@ -1892,7 +1961,7 @@ impl Game {
                 }
             }
             Outcome::Sound(address, decibels) => self.sound.menu_plays(&address, decibels),
-            Outcome::Link(address) => open_link(&address),
+            Outcome::Link(address) => self.follow_link(&address),
         }
     }
 
@@ -2000,6 +2069,80 @@ impl Game {
         if !self.shown_plugins().is_some_and(|plugins| plugins.turn_wheel(lines)) {
             self.scroll(if lines > 0.0 { -WHEEL_ROWS } else { WHEEL_ROWS });
         }
+    }
+
+    fn shown_with_touch(&mut self) -> touch::Shown {
+        let has_plugins = self.shown_plugins().is_some();
+        touch::Shown {
+            is_driving: self.is_driving(),
+            has_plugins,
+            overlay: self.shows_overlay(),
+            has_controller: self.touch.hides_driving,
+        }
+    }
+
+    /// Show what fingers need.
+    pub fn expect_fingers(&mut self) {
+        self.touch.is_used = true;
+        if let Some(plugins) = &mut self.plugins {
+            plugins.enlarge_for_fingers();
+        }
+    }
+
+    /// Follow a finger on the screen, by its number.
+    pub fn follow_finger(&mut self, finger: u64, phase: touch::Phase, pixel: [f32; 2]) -> Option<Request> {
+        self.expect_fingers();
+        self.touch.hides_driving = false;
+        let shown = self.shown_with_touch();
+        self.hud.view_whole();
+        let (place, edges) = (self.hud.place_of(pixel), self.hud.edges());
+        let deeds = self.touch.follow(finger, phase, place, pixel, shown, edges);
+        // The last request counts, as there is hardly ever more than one.
+        deeds.into_iter().filter_map(|deed| self.do_touch(deed)).last()
+    }
+
+    /// Go on with what fingers started. Call this before every picture.
+    pub fn follow_touch(&mut self) -> Option<Request> {
+        if !(self.is_driving() && !self.shows_overlay()) && self.touch.let_go() {
+            self.press_on_screen(None);
+        }
+        let deed = self.touch.next()?;
+        self.do_touch(deed)
+    }
+
+    fn do_touch(&mut self, deed: touch::Deed) -> Option<Request> {
+        use touch::{Control, Deed};
+        match deed {
+            Deed::MoveMouse(pixel) => self.move_mouse(pixel),
+            Deed::PressMouse(is_down, pixel) => return self.press_mouse(0, is_down, pixel),
+            Deed::TurnWheel(lines) => self.turn_wheel(lines),
+            Deed::Hold => return self.press_on_screen(None),
+            Deed::Press(Control::Keyboard) => return Some(Request::ShowKeyboard),
+            Deed::Press(Control::Openplanet) => return self.press_key(KeyCode::F3, true, false, ""),
+            Deed::Press(control) => {
+                return self.press_on_screen(control.button(&self.settings.controls.buttons));
+            }
+        }
+        None
+    }
+
+    /// The buttons on the screen are a controller, of which one may be pressed right now.
+    fn press_on_screen(&mut self, pressed: Option<Button>) -> Option<Request> {
+        self.hud.view_whole();
+        let pad = self.touch.pad(&self.settings.controls.buttons, self.hud.edges());
+        self.pad(PadEvent {
+            number: touch::NUMBER,
+            connected: true,
+            device: Device::OtherController,
+            pad,
+            pressed,
+        })
+    }
+
+    /// Whether something waits for a text.
+    pub fn wants_text(&mut self) -> bool {
+        matches!(self.popup, Some(Popup::Setup(_) | Popup::SaveReplay(_)))
+            || self.shown_plugins().is_some_and(|plugins| plugins.wants_text())
     }
 
     /// Whether the plugins' menus need the cursor.
@@ -2139,6 +2282,16 @@ fn assign<T: Copy + PartialEq>(bindings: &mut Bindings<T>, action: Option<Action
         Some(action) => bindings.bind(action, input),
         None => bindings.unbind(input),
     }
+}
+
+/// The room that a link like `#qjoin=daily` leads to.
+fn room_of(address: &str) -> Option<String> {
+    let (_, link) = address.split_once('#')?;
+    let (kind, room) = link.split_once('=')?;
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || letter == '-';
+    let fits =
+        matches!(kind, "qjoin" | "join" | "qspectate") && !room.is_empty() && room.chars().all(is_plain);
+    fits.then(|| room.to_owned())
 }
 
 fn open_link(address: &str) {

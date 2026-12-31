@@ -29,6 +29,8 @@ pub struct Overlay {
     pub trackmania: PathBuf,
     pub holds_control: bool,
     pub holds_shift: bool,
+    /// Whether the menus go away after this picture.
+    pub closes: bool,
 }
 
 impl Overlay {
@@ -165,6 +167,9 @@ impl Plugins {
             ui(&mut self.shared.interface, "TextDisabled", vec![text(ABOUT)])?;
             self.end_menu()?;
         }
+        if self.shared.interface.is_touched && self.item(&self.with_icon("f66", "Times", "Close"))? {
+            self.overlay.closes = true;
+        }
         ui(&mut self.shared.interface, "EndMainMenuBar", vec![]).map(drop)
     }
 
@@ -192,8 +197,8 @@ impl Plugins {
             ("extract", Some(own.join("Extract"))),
             ("game", self.overlay.game.clone()),
         ];
-        // Files are only in memory in browsers.
-        let has_folders = !cfg!(target_arch = "wasm32");
+        // Files are only in memory in browsers, and phones show no folders of apps.
+        let has_folders = !cfg!(any(target_arch = "wasm32", target_os = "android"));
         for (name, folder) in folders {
             let name = self.with_icon("fd5", "FolderOpen", &format!("Open {name} folder"));
             if item(&mut self.shared.interface, &name, "", false, has_folders && folder.is_some())? {
@@ -320,7 +325,7 @@ impl Plugins {
     /// Put a window into the middle when it opens for the first time.
     fn place_window(&mut self, [wide, high]: [f32; 2]) -> Result<()> {
         let interface = &mut self.shared.interface;
-        let [width, height] = self.shared.size;
+        let [width, height] = self.shared.size.map(|side| side / interface.scale());
         let [wide, high] = [wide.min(width * 0.9), high.min(height * 0.8)];
         ui(interface, "SetNextWindowSize", vec![Value::Float(wide), Value::Float(high), Value::int(4)])?;
         let place = [(width - wide) / 2.0, (height - high) / 2.0].map(Value::Float);

@@ -120,7 +120,8 @@ servers on the local network are Gearbox's own pages, and the editors and online
 
 PLAY and CLUBS also show what is on Nadeo's servers, to look at and to drive alone: the track of the day,
 weekly tracks, all seasonal campaigns, club campaigns, the tracks of online rooms, cups, rankings and the
-world's records, which appear beside the medals during a race too. This needs a
+world's records, which appear beside the medals during a race too. Where the game shows club tags,
+you see those that players wear, but can't change your own. This needs a
 [service account](https://www.trackmania.com/player/service-account) in the file `tm_service.env` in your
 home folder, or in the one that `GEARBOX_SERVICE_ACCOUNT` names:
 
@@ -137,6 +138,65 @@ belongs to your Ubisoft account, so keep the file to yourself (`chmod 600 ~/tm_s
 two lines are optional: they show the names of players, and come from an application that you register at
 [api.trackmania.com](https://api.trackmania.com). Downloaded tracks are kept in
 `gearbox/nadeo` in your cache folder, at most 100.
+
+### Your own server
+
+`gearbox server` takes the place of Nadeo's servers for you and your friends, with accounts, records and
+rankings for the tracks of the season, those for learning and your own. Runs are sent to it after a finish,
+and it drives each one again: only a finish that it reaches itself counts, so times can't be made up.
+Nothing is sent to Nadeo, and nothing is asked there while a server is set. Trackmania can't use it.
+
+```sh
+cargo run --release -p gearbox-cli -- server                    # for this computer
+GEARBOX_SERVER_PASSWORD=secret cargo run --release -p gearbox-cli -- server --listen 0.0.0.0   # for others too
+```
+
+The computer of the server needs Trackmania's packs as well. Everybody who plays writes the address into
+`gearbox/server.env` in their settings folder (`~/.config` on Linux), or into the file that `GEARBOX_SERVER` names:
+
+```sh
+ADDRESS=http://192.168.1.2:8340
+PASSWORD=secret
+```
+
+A phone needs the same file, in the app's own folder:
+
+```sh
+adb push server.env /sdcard/Android/data/dev.gearbox.player/files/kept/config/gearbox/
+```
+
+The name and the region from the settings make the account, and names are taken once. The key to it stays in
+`gearbox/server-accounts.json` in the data folder; without that file the account is lost. Best runs from before are sent at the
+next start. `http://` only works within your own network, as the key could be read on the way: over the
+internet, put a proxy with `https://` in front of the server.
+
+The server keeps everything in `gearbox/server` in the data folder. Each folder with tracks in its `tracks`
+folder is a campaign under PLAY > SOLO > LIBRARY, after the server is started again.
+
+The menus show what else there is:
+
+- **Ghosts:** choose somebody in the list of records to race or watch them. The server sends their inputs, which your
+  computer drives again.
+- **Club:** everybody is a member of the club "This server", with its campaigns, rooms and cups. `--club NAME` calls it
+  something else.
+- **Club tag:** the button with the tag on the club's page puts `[HERE]` in front of your name, on your profile and in the
+  scores table, for others in a room too. The same button takes it off. `--tag '$f80OWL'` makes it another one, with colors as in names.
+- **Rooms:** up to 16 players drive together, on the track of the day, on the season or on a campaign of yours. A room
+  opens when somebody joins and closes when it was empty for two minutes. Those with many tracks go on to
+  the next one every five minutes.
+- **Track of the day:** Nadeo's with `--find` and a service account, else one of the season's.
+- **Cup of the day:** when the track of the day comes out, and eight and sixteen hours later, its room is a cup for ten
+  minutes. The fastest wins, and there are no knockout rounds. LIVE > EVENTS keeps the results.
+
+Rooms use the 16 ports after the server's own, 8341 to 8356, over TCP and UDP. Open those too if a firewall is in
+the way. A proxy with `https://` doesn't pass them on, so they have to be reachable under the same name. Only who
+got a ticket from the server comes in, but what happens in a room isn't encrypted. Browsers can't join rooms.
+
+With `--find` the server also looks for tracks that it doesn't have, once somebody plays them: on Nadeo's servers
+if it has a service account in `tm_service.env`, and on TrackmaniaExchange if there is none or the track
+isn't there. It keeps up to 1000 of them in its `found` folder, and searches at most 200 times an hour.
+With the service account the menus also show all seasonal campaigns, the weekly tracks, the track of the day and
+Nadeo's clubs and events, with your server's own records and rankings. Rooms of other clubs are only shown, not joined. In a browser you see the rankings, but its runs aren't sent.
 
 Openplanet plugins run in the player, on the desktop and in a browser. F3 opens Openplanet's menus, with
 the Plugin Manager and the other plugins that come with your installation of Openplanet. The Plugin Manager
@@ -155,6 +215,10 @@ Modless Skids changes the marks and smoke of the tires here too.
 Signs can show pictures that a map's author keeps on a website. The player downloads them when the
 map loads, from any public site that the map names, and only keeps files with the checksum in the map.
 Settings > System > Custom signs turns this off.
+
+Settings > Gearbox also makes the picture cheaper for slow graphics cards. Render resolution counts most: the
+race is drawn smaller, while its texts stay sharp. Antialiasing, shadows, ambient occlusion, plants and clouds can
+be off, and a frame rate limit keeps a device cool.
 
 Settings > Gearbox > Ray tracing adds soft shadows, light that bounces between surfaces, glowing lamps and
 reflections of the track and the cars. It needs a graphics card with ray tracing, takes up to twice as
@@ -190,6 +254,32 @@ rest for five minutes. It also asks Nadeo's servers for the page, which never se
 
 The server answers only this computer, and shares your maps, replays and skins read-only. The game's files
 belong to Nadeo: don't put them on a public server.
+
+## Play on an Android phone
+
+The app needs Android 11 and a 64-bit phone with Vulkan. It has none of the game's files, which come over a USB
+cable from a computer with Trackmania:
+
+```sh
+rustup target add aarch64-linux-android
+sdkmanager "ndk;30.0.16248370" "platforms;android-36" "build-tools;36.0.0"
+sh apps/player/android/build.sh                    # makes target/android/gearbox-player.apk
+adb install -r target/android/gearbox-player.apk
+gearbox web pack                                   # makes the game's assets small, once
+gearbox android copy                               # about 4 GB: the assets, your maps, replays, skins and plugins
+```
+
+The arrows on the left steer, all the way at their middle and less between them. The pedals are on the right, under
+the buttons for the camera, the pause, restarting and respawning. OPENPLANET opens Openplanet's menus, on the track
+too, and "Close" in their bar or the phone's own way back closes them. In menus a finger is the mouse: tap to
+choose, move up and down to scroll. KEYBOARD brings the phone's keyboard, for example to search.
+
+Rooms and servers on your network need `Trackmania.exe` on the phone, which `gearbox android copy` brings along. Run
+it again if you copied the files before it did.
+
+Controllers work over Bluetooth and USB. While one drives, the arrows and pedals go away until you touch the screen.
+The race is drawn in half of the screen's resolution and with at most 60 frames per second there, unless
+Settings > Gearbox says otherwise.
 
 ## Crates
 

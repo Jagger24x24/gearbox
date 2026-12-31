@@ -1,8 +1,10 @@
+pub mod android;
 pub mod assets;
 pub mod gbx;
 pub mod golden;
 pub mod probe;
 pub mod sandbox;
+pub mod server;
 pub mod setup;
 pub mod web;
 

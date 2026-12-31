@@ -4,9 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -52,10 +54,44 @@ enum Order {
     Play(Vec<u8>),
 }
 
+/// Says who somebody is by the account that they join with, or nothing to keep them out.
+pub type Admit = Box<dyn Fn(&str) -> Option<Known> + Send>;
+
+/// Who somebody in a room is, whatever they say themselves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub name: String,
+    /// The tag of a club that they wear, or nothing.
+    pub club_tag: String,
+}
+
+/// A server that somebody else's program looks after.
+pub struct Room {
+    pub name: String,
+    pub address: Ipv4Addr,
+    pub ports: RangeInclusive<u16>,
+    pub admit: Admit,
+}
+
+/// Somebody on a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Visitor {
+    pub account: String,
+    pub best_ms: Option<u32>,
+}
+
+/// Who is on a server, and which of the maps that it played since its start their times are from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attendance {
+    pub map: u32,
+    pub visitors: Vec<Visitor>,
+}
+
 /// A server on this computer, until it is dropped.
 pub struct Server {
     orders: Sender<Order>,
     errors: Receiver<String>,
+    attendance: Arc<Mutex<Attendance>>,
     pub port: u16,
 }
 
@@ -63,8 +99,21 @@ impl Server {
     /// Let others join, and play this map.
     pub fn start(name: String, map: Vec<u8>, packs: PathBuf) -> Result<Self> {
         let secret = Secret::of_game(&packs)?;
-        let (listener, socket) = PORTS.into_iter().find_map(listen).context("every port is taken")?;
+        let everywhere = |port| listen(Ipv4Addr::UNSPECIFIED, port);
+        let (listener, socket) = PORTS.into_iter().find_map(everywhere).context("every port is taken")?;
         let mut hall = Hall::new(listener, socket, name, secret, packs)?;
+        hall.prepare(map);
+        Self::open(hall)
+    }
+
+    /// Open a room for those that it admits, and play this map there.
+    pub fn open_room(room: Room, map: Vec<u8>, packs: PathBuf) -> Result<Self> {
+        let secret = Secret::of_game(&packs)?;
+        let mut ports = room.ports;
+        let (listener, socket) =
+            ports.find_map(|port| listen(room.address, port)).context("every port is taken")?;
+        let mut hall = Hall::new(listener, socket, room.name, secret, packs)?;
+        hall.admit = Some(room.admit);
         hall.prepare(map);
         Self::open(hall)
     }
@@ -72,18 +121,23 @@ impl Server {
     fn open(mut hall: Hall) -> Result<Self> {
         let port = hall.listener.local_addr()?.port();
         let ((orders, inbox), (reports, errors)) = (channel(), channel());
+        let attendance = hall.attendance.clone();
         thread::spawn(move || {
             if let Err(error) = hall.run(&inbox) {
                 // The player may be gone already.
                 let _ = reports.send(format!("{error:#}"));
             }
         });
-        Ok(Self { orders, errors, port })
+        Ok(Self { orders, errors, attendance, port })
     }
 
     /// Go on to another map with everybody.
     pub fn play(&self, map: Vec<u8>) {
         let _ = self.orders.send(Order::Play(map));
+    }
+
+    pub fn attendance(&self) -> Attendance {
+        self.attendance.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Why the server stopped, if it did.
@@ -92,9 +146,8 @@ impl Server {
     }
 }
 
-fn listen(port: u16) -> Option<(TcpListener, UdpSocket)> {
-    let everywhere = (Ipv4Addr::UNSPECIFIED, port);
-    Some((TcpListener::bind(everywhere).ok()?, UdpSocket::bind(everywhere).ok()?))
+fn listen(address: Ipv4Addr, port: u16) -> Option<(TcpListener, UdpSocket)> {
+    Some((TcpListener::bind((address, port)).ok()?, UdpSocket::bind((address, port)).ok()?))
 }
 
 /// A map that everybody plays.
@@ -230,6 +283,8 @@ struct Guest {
     came: Instant,
     seat: Seat,
     account: Option<String>,
+    /// Who they are for a room.
+    known: Option<Known>,
     /// Where their datagrams come from.
     address: Option<SocketAddr>,
     name: Option<String>,
@@ -251,9 +306,14 @@ impl Guest {
         let _ = socket.send_to(&packed, address);
     }
 
-    fn player(&self) -> Option<Packet> {
-        let player = Player { number: self.seat.player, name: self.name.clone()? };
-        Some(message::player(&player, self.account.as_ref()?, Ipv4Addr::UNSPECIFIED, 0))
+    /// Who they are for the others, once that is known.
+    fn introduction(&self) -> Vec<Packet> {
+        let (Some(name), Some(account)) = (&self.name, &self.account) else { return Vec::new() };
+        let number = self.seat.player;
+        let player = Player { number, name: name.clone() };
+        let player = message::player(&player, account, Ipv4Addr::UNSPECIFIED, 0);
+        let tag = self.known.as_ref().map(|known| &known.club_tag).filter(|tag| !tag.is_empty());
+        tag.map(|tag| message::club_tag(number, tag)).into_iter().chain([player]).collect()
     }
 }
 
@@ -270,6 +330,9 @@ struct Hall {
     preparing: Option<thread::JoinHandle<Result<Track>>>,
     track: Option<Track>,
     maps_played: u32,
+    /// Everybody may come in without it.
+    admit: Option<Admit>,
+    attendance: Arc<Mutex<Attendance>>,
 }
 
 impl Hall {
@@ -294,6 +357,8 @@ impl Hall {
             preparing: None,
             track: None,
             maps_played: 0,
+            admit: None,
+            attendance: Arc::default(),
         })
     }
 
@@ -351,8 +416,9 @@ impl Hall {
 
     fn let_in(&mut self) {
         while let Ok((stream, from)) = self.listener.accept() {
-            // Everybody else on the internet stays out.
-            if !is_local(from.ip()) || self.guests.len() >= 2 * MOST_PLAYERS {
+            // Everybody else on the internet stays out, unless they need a ticket anyway.
+            let is_welcome = self.admit.is_some() || is_local(from.ip());
+            if !is_welcome || self.guests.len() >= 2 * MOST_PLAYERS {
                 continue;
             }
             let is_free = |number: &u8| self.guests.iter().all(|guest| guest.seat.player != *number);
@@ -364,6 +430,7 @@ impl Hall {
                 came: Instant::now(),
                 seat: Seat { connection: rand::rng().random(), player },
                 account: None,
+                known: None,
                 address: None,
                 name: None,
                 racer: None,
@@ -399,10 +466,17 @@ impl Hall {
         match message::connection_kind(body) {
             Some(0) => {
                 let account = message::account_of_join(body).filter(|_| guest.account.is_none());
-                let answer = match account {
+                let known = |account: &str| self.admit.as_ref().map(|admit| admit(account));
+                let answer = match account.map(|account| (account, players)) {
                     None => message::refusal("only Gearbox can join this server"),
-                    Some(_) if players >= MOST_PLAYERS => message::refusal("the server is full"),
-                    Some(account) => {
+                    Some((_, MOST_PLAYERS..)) => message::refusal("the server is full"),
+                    Some((account, _)) => {
+                        let known = known(account);
+                        if known == Some(None) {
+                            guest.send(&self.secret, &message::refusal("this room is joined from the menus"));
+                            return;
+                        }
+                        guest.known = known.flatten();
                         guest.account = Some(account.to_string());
                         message::welcome(guest.seat)
                     }
@@ -422,18 +496,19 @@ impl Hall {
         let guest = &self.guests[place];
         let is_known = guest.account.is_some() && guest.name.is_none();
         let Some(player) = message::read_players(body).pop().filter(|_| is_known) else { return };
-        self.guests[place].name = Some(player.name);
+        let guest = &mut self.guests[place];
+        guest.name = Some(guest.known.as_ref().map_or(player.name, |known| known.name.clone()));
         self.introduce(place);
         self.tell_game(place);
+        self.note_attendance();
     }
 
     /// Tell a new player of everybody, and everybody of them.
     fn introduce(&mut self, place: usize) {
-        let everybody: Vec<_> = self.guests.iter().map(Guest::player).collect();
+        let everybody: Vec<_> = self.guests.iter().map(Guest::introduction).collect();
         for (other, guest) in self.guests.iter_mut().enumerate().filter(|(_, guest)| guest.name.is_some()) {
             let news = everybody.iter().enumerate().filter(|(who, _)| other == place || *who == place);
-            news.filter_map(|(_, player)| player.as_ref())
-                .for_each(|player| guest.send(&self.secret, player));
+            news.flat_map(|(_, packets)| packets).for_each(|packet| guest.send(&self.secret, packet));
         }
     }
 
@@ -464,11 +539,14 @@ impl Hall {
 
     fn hear_datagrams(&mut self) {
         while let Some((datagram, from)) = next_datagram(&self.socket) {
-            if !is_local(from.ip()) {
+            if self.admit.is_none() && !is_local(from.ip()) {
                 continue;
             }
             if packet::read_plain(&datagram) == Some((Form::Search, search::QUESTION)) {
-                self.answer_search(from);
+                // Whoever may come into a room knows about it already.
+                if self.admit.is_none() {
+                    self.answer_search(from);
+                }
                 continue;
             }
             // Anybody can send a datagram, so a wrong one is nothing to stop for.
@@ -533,12 +611,24 @@ impl Hall {
     }
 
     fn tell_standings(&mut self) {
+        self.note_attendance();
         let known = self.guests.iter().filter(|guest| guest.name.is_some());
         let standings: Vec<_> =
             known.map(|guest| Standing { player: guest.seat.player, best_ms: guest.best_ms }).collect();
         let packet = message::standings(&standings);
         let known = self.guests.iter_mut().filter(|guest| guest.name.is_some());
         known.for_each(|guest| guest.send(&self.secret, &packet));
+    }
+
+    fn note_attendance(&self) {
+        let visitor = |guest: &Guest| {
+            let account = guest.account.clone().filter(|_| guest.name.is_some())?;
+            Some(Visitor { account, best_ms: guest.best_ms })
+        };
+        *self.attendance.lock().unwrap_or_else(PoisonError::into_inner) = Attendance {
+            map: self.track.as_ref().map_or(0, |track| track.number),
+            visitors: self.guests.iter().filter_map(visitor).collect(),
+        };
     }
 
     fn tell_race(&mut self, passed: &[Passed]) {
@@ -564,10 +654,14 @@ impl Hall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{Client, Event};
+    use crate::client::{Client, Event, random_account};
 
     /// A server without a track, on any free port.
     fn open_server() -> Server {
+        open_server_for(None)
+    }
+
+    fn open_server_for(admit: Option<Admit>) -> Server {
         let (listener, socket) = (0..20)
             .find_map(|_| {
                 let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
@@ -576,7 +670,7 @@ mod tests {
             })
             .unwrap();
         let hall = Hall::new(listener, socket, "At home".into(), Secret::for_tests(), PathBuf::new());
-        Server::open(hall.unwrap()).unwrap()
+        Server::open(Hall { admit, ..hall.unwrap() }).unwrap()
     }
 
     fn join(server: &Server, name: &str) -> Client {
@@ -614,6 +708,49 @@ mod tests {
         let second = join(&server, "Second");
         hears_of(&second, &["First", "Second"]);
         hears_of(&first, &["Second"]);
+    }
+
+    #[test]
+    fn a_room_only_admits_whom_it_knows() {
+        let ticket = random_account();
+        let known = ticket.clone();
+        let server = open_server_for(Some(Box::new(move |account| {
+            (account == known).then(|| Known { name: "Ann".into(), club_tag: "TAG".into() })
+        })));
+        let enter = |account: String| {
+            let address = format!("127.0.0.1:{}", server.port);
+            Client::enter(
+                address,
+                "Ben".into(),
+                account,
+                Duration::ZERO,
+                crate::client::local_address,
+                || Ok(Secret::for_tests()),
+            )
+        };
+        let ann = enter(ticket.clone());
+        let begin = Instant::now();
+        let mut heard = Vec::new();
+        while heard.len() < 3 && begin.elapsed() < Duration::from_secs(5) {
+            heard.extend(ann.events().into_iter().filter_map(|event| match event {
+                Event::Player(player) => Some(player.name),
+                Event::ClubTag { tag, .. } => Some(tag),
+                _ => None,
+            }));
+            thread::sleep(PAUSE);
+        }
+        // The first is what the client calls itself.
+        assert_eq!(heard, ["Ben", "TAG", "Ann"]);
+        assert_eq!(server.attendance().visitors, [Visitor { account: ticket, best_ms: None }]);
+        let stranger = enter(random_account());
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(5) {
+            if stranger.events().iter().any(|event| matches!(event, Event::Closed(_))) {
+                return;
+            }
+            thread::sleep(PAUSE);
+        }
+        panic!("a stranger came in");
     }
 
     #[test]

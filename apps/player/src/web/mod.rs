@@ -1,7 +1,5 @@
 //! The player in a browser. It runs in a worker, which the page tells what the user does.
 
-mod pads;
-
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Once};
@@ -18,10 +16,10 @@ use wasm_bindgen::prelude::*;
 use web_sys::OffscreenCanvas;
 use winit::keyboard::KeyCode;
 
+use crate::controller::Pads;
 use crate::game::{Game, Request};
 use crate::hud;
 use crate::settings::Settings;
-use pads::Pads;
 
 /// The server's files are laid out as on a computer with the game, with the assets in place of its packs.
 const PACKS: &str = "/drive_c/Trackmania/Packs";
@@ -140,6 +138,11 @@ impl Player {
         if !self.needs_drawing && !self.game.is_animating() {
             return;
         }
+        // A page can only leave out pictures of the screen, which come a little early at times.
+        let least_seconds = self.game.settings.least_frame_seconds().unwrap_or_default();
+        if self.drawn.elapsed().as_secs_f32() < 0.9 * least_seconds {
+            return;
+        }
         if self.unfinished.load(Ordering::Relaxed) > UNFINISHED {
             return;
         }
@@ -255,7 +258,7 @@ impl Player {
         match request {
             Some(Request::ToggleFullScreen) => page::send("fullscreen", &[]),
             Some(Request::Quit) => page::send("quit", &[]),
-            Some(Request::Minimize) | None => {}
+            Some(Request::Minimize | Request::ShowKeyboard) | None => {}
         }
     }
 

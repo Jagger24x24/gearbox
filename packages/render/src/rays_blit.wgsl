@@ -1,4 +1,4 @@
-// Draws a picture smaller, for the small ones that rays look at.
+// Draws a picture in another size: smaller for the small ones that rays look at, larger to fill the window.
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var linear: sampler;

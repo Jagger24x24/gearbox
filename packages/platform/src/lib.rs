@@ -7,12 +7,12 @@ pub mod sites;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-#[cfg(all(feature = "internet", not(target_arch = "wasm32")))]
-pub use native::internet;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{clock_offset, dirs, fs, thread, time, time_of_day};
+#[cfg(all(feature = "internet", not(target_arch = "wasm32")))]
+pub use native::{internet, own_server};
 #[cfg(target_arch = "wasm32")]
-pub use web::{clock_offset, dirs, fs, internet, page, thread, time, time_of_day};
+pub use web::{clock_offset, dirs, fs, internet, own_server, page, thread, time, time_of_day};
 
 /// Tell whoever looks after the program: in the terminal, or in the browser's console.
 #[macro_export]

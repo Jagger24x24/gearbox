@@ -1,7 +1,7 @@
 //! The parts of the game that the menus look at: the player, the machine, the settings.
 
 use anyhow::Result;
-use gearbox_maniascript::{Object, Value};
+use gearbox_maniascript::{Object, Symbol, Value};
 
 use crate::world::{Scene, SceneItem, Wish, World};
 use crate::{Device, settings, tasks};
@@ -28,6 +28,7 @@ pub fn fill(world: &mut World) {
     world.set_manager("CurrentTitle", &[("TitleId", "Trackmania".into()), ("TitleVersion", "".into())]);
     let name = Value::from(world.outside.player_name());
     let account = Value::from(world.outside.account());
+    let club_tag = Value::from(world.outside.club_tag());
     let zone = Value::from(world.outside.zone());
     let flag = Value::from(format!("file://ZoneFlags/Path/{}", world.outside.zone()));
     let is_online = world.outside.is_online();
@@ -82,7 +83,7 @@ pub fn fill(world: &mut World) {
                 ("CountryFlagUrl", flag.clone()),
                 ("ZonePath", zone.clone()),
                 ("ZoneIdPath", none()),
-                ("ClubTag", "".into()),
+                ("ClubTag", club_tag.clone()),
                 ("VoiceChat", Value::Null),
                 ("AllowOnlineServices", Value::Bool(true)),
                 // Everything can be looked at, as with the highest access.
@@ -102,11 +103,12 @@ pub fn fill(world: &mut World) {
             ("ClipboardText", "".into()),
         ],
     );
+    let skips_intro = world.outside.skips_intro();
     world.set_manager(
         "ManiaPlanet",
         &[
             ("Input", world.manager("Input")),
-            ("SkipIntroAndEpilepsyWarning", Value::Bool(true)),
+            ("SkipIntroAndEpilepsyWarning", Value::Bool(skips_intro)),
             ("DirectLink", Value::Null),
             ("UserMgr", world.manager("UserMgr")),
             ("AudioSettings", world.manager("AudioSettings")),
@@ -115,7 +117,7 @@ pub fn fill(world: &mut World) {
             ("Dialog_Success", Value::Bool(false)),
             ("Config_GameScriptConfigJson", "{}".into()),
             ("SystemSettings_SkipIntro", Value::Bool(true)),
-            ("SystemSettings_SkipIntro_ReadOnly", Value::Bool(true)),
+            ("SystemSettings_SkipIntro_ReadOnly", Value::Bool(false)),
             ("AspectRatio", Value::Real(16. / 9.)),
         ],
     );
@@ -240,6 +242,19 @@ fn action_title(action: &str) -> &'static str {
     }
 }
 
+/// How the files of long recordings end, which are more than the sound of a page.
+const RECORDING: &str = ".ogg";
+
+/// The address of the long recording that a page plays now.
+pub fn recording(world: &World) -> Option<String> {
+    let mut playing = world.records.values().filter(|record| {
+        let has =
+            |name: &str, holds: fn(&Value) -> bool| record.fields.get(&Symbol::new(name)).is_some_and(holds);
+        has("IsPlaying", Value::is_true) && has("Url", |address| address.text().ends_with(RECORDING))
+    });
+    playing.next().and_then(|record| Some(record.fields.get(&Symbol::new("Url"))?.text().to_string()))
+}
+
 /// Whether something is done at once, and not by a task that takes a while.
 pub fn is_known(class: &str, name: &str) -> bool {
     match class {
@@ -311,18 +326,24 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
             let is_music = world.field(object.id, "IsMusic").is_true();
             let address = world.field(object.id, "Url").text().to_string();
             let volume = world.field(object.id, "VolumedB").real().unwrap_or_default();
-            if !is_music {
+            if address.ends_with(RECORDING) {
+                world.set_field(object.id, "IsPlaying", Value::Bool(true));
+            } else if !is_music {
                 world.wishes.push(Wish::Sound(address, volume));
             }
             Value::Null
         }
+        ("CAudioSource", "Stop") => {
+            world.set_field(object.id, "IsPlaying", Value::Bool(false));
+            Value::Null
+        }
         ("CVideoManager", "CreateVideo") => {
+            world.outside.prepare_video(&text(0));
             let video = world.record(
                 "CVideo",
                 [
                     ("Url", Value::Text(text(0))),
                     ("PlayCursor", Value::Real(0.)),
-                    ("PlayLength", Value::Real(1.)),
                     ("DownloadInProgress", Value::Bool(false)),
                     ("IsPlaying", Value::Bool(false)),
                 ],
@@ -376,6 +397,7 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
         (_, "Communication_GetRestrictionLevel") => {
             Value::enumeration("ECommunicationRestrictionLevel::None")
         }
+        ("CDataFileMgr", "Campaign_Get") => tasks::campaign(world),
         ("CDataFileMgr" | "CUserV2", _) | (_, "HideSystemLoadingScreen") => Value::Null,
         ("CManiaPlanet", "ClipboardSet") => {
             world.wishes.push(Wish::Copy(text(0).to_string()));

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use gearbox_platform::sites::{self, UNREACHABLE};
-use gearbox_platform::{dirs, internet};
+use gearbox_platform::{dirs, internet, own_server};
 use sha2::{Digest, Sha256};
 
 /// Lists and plugins change, so they are soon asked for again.
@@ -33,6 +33,10 @@ impl Relay {
     /// of plugins and what the player reads from Nadeo.
     pub fn answer(&self, encoded: &str) -> Option<(u16, Vec<u8>)> {
         let url = sites::decode(encoded).filter(|url| is_readable(url))?;
+        // The user's own server is near, and its rankings change.
+        if own_server::is_set() && sites::nadeo(&url).is_some() {
+            return Some((self.ask)(&url).unwrap_or_else(|reason| (UNREACHABLE, reason.into_bytes())));
+        }
         let file = self.folder.as_ref().map(|folder| folder.join(name(&url)));
         let kept = file.as_deref().and_then(read_kept);
         if let Some((content, age)) = &kept

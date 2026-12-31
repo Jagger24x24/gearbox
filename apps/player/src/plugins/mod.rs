@@ -422,6 +422,9 @@ impl Plugins {
         self.shared.canvas.finish(&mut self.shared.painter);
         self.shared.interface.finish(&mut self.shared.painter);
         self.shared.painter.draw(encoder, target);
+        if std::mem::take(&mut self.overlay.closes) {
+            self.toggle_overlay();
+        }
     }
 
     fn advance(&mut self, place: usize, seconds: f32) {
@@ -549,6 +552,16 @@ impl Plugins {
 
     pub fn is_overlay_shown(&self) -> bool {
         self.shared.interface.is_overlay_shown
+    }
+
+    /// Make the windows large enough for fingers, and closable without a keyboard.
+    pub fn enlarge_for_fingers(&mut self) {
+        self.shared.interface.is_touched = true;
+    }
+
+    /// Whether the user is in a field for text.
+    pub fn wants_text(&self) -> bool {
+        self.shared.interface.wants_keys()
     }
 
     pub fn toggle_overlay(&mut self) {

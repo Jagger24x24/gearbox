@@ -177,3 +177,8 @@ fn endless_scripts_are_stopped() {
     let printed = printed("void Main() { while (true) {} }");
     assert!(printed[0].contains("too long"), "{}", printed[0]);
 }
+
+#[test]
+fn the_length_of_a_text_is_signed() {
+    assert_eq!(printed(r#"void Main() { print("" + ("ab".Length - 4)); }"#), ["-2"]);
+}

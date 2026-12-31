@@ -21,7 +21,12 @@ const AHEAD: usize = 100;
 pub enum Scene {
     Silence,
     Menu,
-    Race { environment: &'static str, time_of_day: &'static str },
+    /// One recording, by its path.
+    Recording(String),
+    Race {
+        environment: &'static str,
+        time_of_day: &'static str,
+    },
 }
 
 impl Scene {
@@ -29,6 +34,7 @@ impl Scene {
         match self {
             Self::Silence => Vec::new(),
             Self::Menu => vec![format!("{FOLDER}\\Stadium\\Menu\\MainMenu-Menu.ogg")],
+            Self::Recording(path) => vec![path.clone()],
             Self::Race { environment, time_of_day } => {
                 let folder = format!("{FOLDER}\\{environment}\\Race\\").to_lowercase();
                 let files = packs.paths().filter(|path| path.to_lowercase().starts_with(&folder));
@@ -83,7 +89,7 @@ fn play_scene(scene: &Scene, install: &Install, mixer: &Mutex<Mixer>, stop: &Ato
     ensure!(!pieces.is_empty(), "nothing to play for {scene:?}");
     let now = gearbox_platform::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as usize;
     for piece in (0..).map(|turn| &pieces[(now + turn) % pieces.len()]) {
-        let mut reader = open(packs.read_path(piece)?)?;
+        let mut reader = open(packs.read_media(piece)?)?;
         let (sender, receiver) = sync_channel(AHEAD);
         let rate = reader.ident_hdr.audio_sample_rate;
         {
@@ -93,7 +99,7 @@ fn play_scene(scene: &Scene, install: &Install, mixer: &Mutex<Mixer>, stop: &Ato
             }
             mixer.start_track(Track::new(receiver, rate));
         }
-        if !decode(&mut reader, &sender, stop)? {
+        if !decode(&mut reader, &sender, stop)? || matches!(scene, Scene::Recording(_)) {
             return Ok(());
         }
     }

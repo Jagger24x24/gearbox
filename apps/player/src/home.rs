@@ -22,6 +22,7 @@ use glam::{DVec3, Mat4, Vec3};
 use crate::controls::Command;
 use crate::hud::Hud;
 use crate::menu_car::MenuCar;
+use crate::settings::Settings;
 use crate::theme::{self, Art};
 use crate::video::Video;
 use crate::wardrobe::Outfit;
@@ -146,10 +147,18 @@ impl Home {
     }
 
     /// Draw the car and the driver into their own picture, for [`crate::screens::home`] to show.
-    pub fn draw(&mut self, gpu: &Gpu, hud: &mut Hud, encoder: &mut wgpu::CommandEncoder, seconds: f32) {
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        hud: &mut Hud,
+        encoder: &mut wgpu::CommandEncoder,
+        settings: &Settings,
+        seconds: f32,
+    ) {
         self.car.advance(seconds);
         if let Some(scene) = &mut self.scene {
             scene.flames.update(self.car.frame(), &[], seconds);
+            scene.renderer.set_quality(settings.quality());
             scene.draw(gpu, hud, encoder, &self.car);
         }
     }

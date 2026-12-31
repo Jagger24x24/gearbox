@@ -14,7 +14,7 @@ pub const PATH: &str = "Libs/Nadeo/Trackmania/Components/Settings.Script.txt";
 
 /// The game's settings that do something here, by the numbers that its script gives them.
 #[rustfmt::skip]
-const KEPT: [i32; 46] = [
+const KEPT: [i32; 47] = [
     // The account, the trigram, the color, and what the menus show.
     101, 102, 103, 104, 105, 106, 108, 109, 111,
     // The display.
@@ -25,8 +25,8 @@ const KEPT: [i32; 46] = [
     403, 404, 405, 406, 409, 410, 411, 413, 414, 415, 416, 417, 418,
     // The cameras, and what shows during a race.
     504, 505, 506, 507, 513, 516, 517, 518,
-    // The credits, the state of the servers, and the pictures of signs.
-    603, 609, 610, 611, 616, 619,
+    // The credits, whether the intro is skipped, the state of the servers, and the pictures of signs.
+    603, 605, 609, 610, 611, 616, 619,
 ];
 
 /// The way that a setting is shown, by the numbers of the game's script.
@@ -46,13 +46,59 @@ struct Line {
     about: &'static str,
     /// The variable that the page changes.
     field: &'static str,
+    /// What a list has to choose from.
+    choices: fn() -> Vec<String>,
 }
 
 const fn section(id: i32, name: &'static str) -> Line {
-    Line { id, widget: Widget::Section, name, about: "", field: "" }
+    Line { id, widget: Widget::Section, name, about: "", field: "", choices: Vec::new }
 }
 
-const LINES: [Line; 8] = [
+const fn check(id: i32, name: &'static str, field: &'static str, about: &'static str) -> Line {
+    Line { id, widget: Widget::Check, name, about, field, choices: Vec::new }
+}
+
+/// The numbers in a range, as a list to choose from.
+#[derive(Clone, Copy)]
+struct Steps {
+    range: [f32; 2],
+    step: f32,
+}
+
+const RESOLUTIONS: Steps = Steps { range: Settings::RESOLUTIONS, step: Settings::RESOLUTION_STEP };
+const FRAME_LIMITS: Steps = Steps { range: Settings::FRAME_LIMITS, step: Settings::FRAME_LIMIT_STEP };
+
+impl Steps {
+    fn all(self) -> impl Iterator<Item = f32> {
+        let [least, most] = self.range;
+        let last = ((most - least) / self.step).round() as u32;
+        (0..=last).map(move |place| least + place as f32 * self.step)
+    }
+
+    /// The place of a number in the list.
+    fn tell(self, number: f32) -> Value {
+        let [least, most] = self.range;
+        Value::Integer(((number.clamp(least, most) - least) / self.step).round() as i32)
+    }
+
+    fn hear(self, place: &Value) -> Option<f32> {
+        self.all().nth(usize::try_from(place.integer().ok()?).ok()?)
+    }
+}
+
+fn countries() -> Vec<String> {
+    COUNTRIES.iter().map(|(_, name)| (*name).into()).collect()
+}
+
+fn resolutions() -> Vec<String> {
+    RESOLUTIONS.all().map(|percent| format!("{percent} %")).collect()
+}
+
+fn frame_limits() -> Vec<String> {
+    FRAME_LIMITS.all().map(|limit| if limit == 0.0 { "Off".into() } else { limit.to_string() }).collect()
+}
+
+const LINES: [Line; 14] = [
     section(701, "Player"),
     Line {
         id: 702,
@@ -60,6 +106,7 @@ const LINES: [Line; 8] = [
         name: "Name",
         about: "Who drives, as the records and the replays name them",
         field: "Gearbox_Name",
+        choices: Vec::new,
     },
     Line {
         id: 703,
@@ -67,30 +114,43 @@ const LINES: [Line; 8] = [
         name: "Region",
         about: "The country of the flag and of the clothes",
         field: "Gearbox_Region",
+        choices: countries,
     },
     section(711, "Graphics"),
     Line {
-        id: 712,
-        widget: Widget::Check,
-        name: "Shadows",
-        about: "Draw the shadows of the track and the cars",
-        field: "Gearbox_Shadows",
+        id: 714,
+        widget: Widget::List,
+        name: "Render resolution",
+        about: "How much of the screen's resolution the race is drawn in. Lower is faster",
+        field: "Gearbox_Resolution",
+        choices: resolutions,
     },
     Line {
-        id: RAY_TRACING,
-        widget: Widget::Check,
-        name: "Ray tracing",
-        about: "Trace the light and the mirrors with rays. Looks best, and needs a fast graphics card",
-        field: "Gearbox_RayTracing",
+        id: 715,
+        widget: Widget::List,
+        name: "Frame rate limit",
+        about: "The most pictures in a second. Fewer keep the device cool",
+        field: "Gearbox_FrameLimit",
+        choices: frame_limits,
     },
+    check(716, "Antialiasing", "Gearbox_SmoothEdges", "Smooth the edges of everything"),
+    check(712, "Shadows", "Gearbox_Shadows", "Draw the shadows of the track and the cars"),
+    check(
+        717,
+        "Ambient occlusion",
+        "Gearbox_CornerShading",
+        "Darken the corners that little light reaches. Slow on phones",
+    ),
+    check(718, "Plants", "Gearbox_Plants", "Draw the grass and the bushes around the track"),
+    check(719, "Clouds", "Gearbox_Clouds", "Draw the clouds in the sky"),
+    check(
+        RAY_TRACING,
+        "Ray tracing",
+        "Gearbox_RayTracing",
+        "Trace the light and the mirrors with rays. Looks best, and needs a fast graphics card",
+    ),
     section(721, "Plugins"),
-    Line {
-        id: 722,
-        widget: Widget::Check,
-        name: "Openplanet plugins",
-        about: "Run Openplanet and its plugins. F3 shows its menus",
-        field: "Gearbox_Plugins",
-    },
+    check(722, "Openplanet plugins", "Gearbox_Plugins", "Run Openplanet and its plugins. F3 shows its menus"),
 ];
 
 /// Only there where the graphics card can do it.
@@ -163,8 +223,8 @@ fn entry(line: &Line) -> String {
     let widget = line.widget as i32;
     let choices = match line.widget {
         Widget::List => {
-            let countries: Vec<String> = COUNTRIES.iter().map(|(_, name)| format!("\"{name}\"")).collect();
-            format!(", List = {{{{{{P}}}}}}K_List {{ CanLoop = True, Labels = [{}] }}", countries.join(", "))
+            let labels: Vec<String> = (line.choices)().iter().map(|label| format!("\"{label}\"")).collect();
+            format!(", List = {{{{{{P}}}}}}K_List {{ CanLoop = True, Labels = [{}] }}", labels.join(", "))
         }
         _ => String::new(),
     };
@@ -229,7 +289,20 @@ macro_rules! number {
     };
 }
 
-const LINKS: [Link; 28] = [
+/// A link to a number that the page shows as a list.
+macro_rules! steps {
+    ($name:literal, $steps:expr, $field:ident) => {
+        Link {
+            owner: Owner::Game,
+            name: $name,
+            tell: |settings| $steps.tell(settings.$field),
+            hear: |settings, value| settings.$field = $steps.hear(value).unwrap_or(settings.$field),
+        }
+    };
+}
+
+const LINKS: [Link; 35] = [
+    switch!(Game, "SystemSettings_SkipIntro", skip_intro),
     Link {
         owner: Owner::Game,
         name: "Gearbox_Name",
@@ -255,7 +328,13 @@ const LINKS: [Link; 28] = [
             }
         },
     },
+    steps!("Gearbox_Resolution", RESOLUTIONS, resolution),
+    steps!("Gearbox_FrameLimit", FRAME_LIMITS, frame_limit),
+    switch!(Game, "Gearbox_SmoothEdges", smooth_edges),
     switch!(Game, "Gearbox_Shadows", shadows),
+    switch!(Game, "Gearbox_CornerShading", corner_shading),
+    switch!(Game, "Gearbox_Plants", plants),
+    switch!(Game, "Gearbox_Clouds", clouds),
     switch!(Game, "Gearbox_RayTracing", ray_tracing),
     switch!(Game, "Gearbox_Plugins", plugins),
     Link {
@@ -405,6 +484,8 @@ mod tests {
         assert!(script.contains("7 => \"Gearbox\""));
         assert!(script.contains("Last,\n\t{{{P}}}K_Setting { Id = 701, Category = 7, Name = \"Player\""));
         assert!(script.contains("\"France\", \"Gabon\""));
+        assert!(script.contains("\"25 %\", \"30 %\""));
+        assert!(script.contains("\"Off\", \"30\", \"60\""));
         assert!(script.contains("UpdatedSetting.Old.ValueText = ParentApp.ManiaPlanet.Gearbox_Name;"));
         let applies = script.find("_ManiaPlanet.Gearbox_Shadows = Setting.New.ValueBoolean;").unwrap();
         assert!(applies < script.find("case {{{P}}}C_SettingId_ProfileTrigram").unwrap());
@@ -423,7 +504,8 @@ mod tests {
             "vertical_sync": false, "shadows": false, "ray_tracing": true, "plugins": false,
             "audio": false, "master_volume": -12.0, "menu_volume": -3.0, "sign_pictures": false,
             "alternate_cameras": [true, false, true], "effect_messages": false,
-            "checkpoint_counter": true, "records": "Always",
+            "checkpoint_counter": true, "records": "Always", "resolution": 65.0, "frame_limit": 90.0,
+            "smooth_edges": false, "corner_shading": false, "plants": false, "clouds": false,
         }))
         .unwrap();
         changed.full_screen = true;

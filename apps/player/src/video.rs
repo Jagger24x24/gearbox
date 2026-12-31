@@ -4,7 +4,7 @@ use gearbox_platform::thread;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
-use gearbox_packs::webm::Frame;
+use gearbox_packs::webm::{self, Frame};
 use gearbox_render::renderer::Gpu;
 use vp8_decoder::{Decoder, Picture};
 
@@ -93,9 +93,7 @@ fn new_texture(gpu: &Gpu, [width, height]: [u32; 2]) -> wgpu::Texture {
 
 /// Decode the video again and again, until nobody watches.
 fn decode(frames: &[Frame], send: &SyncSender<Decoded>) {
-    let Some(last) = frames.last() else { return };
-    // The last picture stays for as long as the others do on average.
-    let length = last.time + last.time / (frames.len() as u32 - 1).max(1);
+    let Some(length) = webm::length(frames) else { return };
     let mut start = Duration::ZERO;
     let mut works = true;
     while works && !length.is_zero() {

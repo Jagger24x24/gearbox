@@ -23,11 +23,15 @@ postcard = { version = "1", features = ["use-std"] }
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 zstd = "0.14"
-image = { version = "0.25", default-features = false }
+getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 gearbox-platform = { path = "../../packages/platform", features = ["internet"] }
 gearbox-packs = { path = "../../packages/packs" }
 gearbox-gbx = { path = "../../packages/gbx" }
+gearbox-engine = { path = "../../packages/engine" }
+gearbox-world = { path = "../../packages/world" }
 gearbox-run = { path = "../../packages/run" }
+gearbox-lan = { path = "../../packages/lan" }
 gearbox-search = { path = "../../packages/search" }
 gearbox-trace = { path = "../../packages/trace" }
 

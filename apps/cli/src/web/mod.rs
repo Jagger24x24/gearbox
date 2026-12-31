@@ -7,6 +7,8 @@ mod serve;
 
 use std::path::{Path, PathBuf};
 
+pub use serve::shared_files;
+
 use anyhow::{Context, Result, bail};
 use gearbox_packs::install::Game;
 
@@ -36,7 +38,7 @@ pub fn main(args: Vec<String>, game: Option<&Path>) -> Result<()> {
     }
 }
 
-fn assets_dir() -> PathBuf {
+pub fn assets_dir() -> PathBuf {
     gearbox_packs::install::data_dir().with_file_name("gearbox-web").join("assets")
 }
 

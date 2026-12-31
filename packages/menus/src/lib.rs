@@ -23,6 +23,7 @@ use anyhow::{Context, Result};
 use gearbox_maniascript::{Attached, Library, Machine, Object, Progress, Symbol};
 
 pub use gearbox_maniascript::Value;
+pub use gearbox_maniascript::library::translate_with;
 
 pub use control::Fit;
 pub use draw::{Area, Drawn, Line, Picture, Shape};
@@ -43,6 +44,8 @@ const PRESS: &str = "ShareMenuNavigation_MenuNavigation";
 
 /// The script that is the whole menu.
 const MENU: &str = "ManiaApps/Nadeo/Trackmania/Menus/MainMenu.Script.txt";
+/// The page that connects the player. Without an account it asks whether to play offline.
+const START_PAGE: &str = "/press-start";
 /// The questions of the first start that need no answer here.
 const ANSWERED: [&str; 3] = [
     "Trackmania_UserStore_HasSeenOnboardingOptions",
@@ -56,8 +59,12 @@ const SHARE: usize = 400_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Question {
     Address(String),
+    /// Something to do, like letting the player into a room, which only a server of their own hears.
+    Order(String),
     /// The names of players, by their accounts. The answer has them as JSON.
     Names(Vec<String>),
+    /// The club tags that players wear, by their accounts. The answer has them as JSON.
+    Tags(Vec<String>),
     /// What the services know about maps, by their ids. The answer is a JSON list.
     Maps(Vec<String>),
     /// The records of players on a track, by their accounts. The answer is a JSON list.
@@ -110,13 +117,32 @@ pub trait Outside {
     fn record(&self, _map: &str) -> Option<i32> {
         None
     }
+    /// The tracks of the campaigns that come with the game, as a JSON list, if they are needed because
+    /// the services can't be asked.
+    fn campaign_tracks(&self) -> Option<String> {
+        None
+    }
     /// Whether the services can be asked at all.
     fn is_online(&self) -> bool;
     fn is_picture_coming(&mut self, address: &str) -> bool;
+    /// Whether the menus begin without the warning, the logos and the film before them.
+    fn skips_intro(&self) -> bool {
+        true
+    }
+    /// A video will be shown soon.
+    fn prepare_video(&mut self, _address: &str) {}
+    fn video_seconds(&mut self, _address: &str) -> f32 {
+        1.0
+    }
     /// How wide a text is, in units of the menu.
     fn text_width(&mut self, font: &str, text: &str, size: f32) -> f32;
     fn player_name(&self) -> String;
     fn account(&self) -> String;
+    /// The tag of a club that the player wears, or nothing.
+    fn club_tag(&self) -> String {
+        String::new()
+    }
+    fn wear_club_tag(&mut self, _tag: &str) {}
     /// Where the player is from, like `World|Europe|France`.
     fn zone(&self) -> String;
     fn clock_offset(&self) -> i64;
@@ -265,6 +291,7 @@ impl Menus {
         self.world.now = now;
         self.world.collect_answers();
         self.world.confirm_record();
+        self.play_offline();
         self.run_mode(now);
         self.run_app(now);
         self.make_pages();
@@ -464,12 +491,22 @@ impl Menus {
 
     /// Go to a page of the menu, as if a script had asked for it.
     pub fn open(&mut self, route: &str) {
+        self.push(&[route]);
+    }
+
+    /// Open the current page again, for the same track, club or room as before.
+    pub fn reopen(&mut self) {
+        let query = self.address()["Query"].to_string();
+        self.push(&[&self.route(), &query]);
+    }
+
+    fn push(&mut self, address: &[&str]) {
         let event = self.world.record(
             "CManiaAppEvent",
             [
                 ("Type", Value::enumeration("EType::LayerCustomEvent")),
                 ("CustomEventType", "Router_Push".into()),
-                ("CustomEventData", Value::texts([route])),
+                ("CustomEventData", Value::texts(address.iter().copied())),
             ],
         );
         self.world.app_events.push_back(event);
@@ -504,6 +541,11 @@ impl Menus {
         (self.world.field(id, "Url").text().to_string(), self.world.field(id, "IsPlaying").is_true())
     }
 
+    /// The address of the long recording that a page plays now.
+    pub fn recording(&self) -> Option<String> {
+        game::recording(&self.world)
+    }
+
     pub fn press(&mut self, is_pressed: bool) {
         self.world.is_pressed = is_pressed;
         self.world.used[0] = self.world.now;
@@ -536,9 +578,10 @@ impl Menus {
         self.navigate(action, is_repeated);
     }
 
-    /// Turn the wheel of the mouse.
+    /// Turn the wheel of the mouse. A frame under it that can scroll does so without its script.
     pub fn scroll(&mut self, is_up: bool) {
         self.world.used[0] = self.world.now;
+        self.world.scroll_around(self.under_pointer, if is_up { -1.0 } else { 1.0 });
         self.navigate(if is_up { "ScrollUp" } else { "ScrollDown" }, false);
     }
 
@@ -555,6 +598,15 @@ impl Menus {
                 ],
             );
             self.tell_visible(class, event);
+        }
+    }
+
+    /// Choose to play offline, which is the first button when the player can't be connected. Nobody sees
+    /// that page here, so nobody else could.
+    fn play_offline(&mut self) {
+        let is_menu = self.app.is_some();
+        if is_menu && !self.world.outside.is_online() && self.route() == START_PAGE {
+            self.navigate("Select", false);
         }
     }
 

@@ -55,7 +55,7 @@ const SERVICES: [(&str, &str); 3] = [
 
 /// The only questions to Nadeo's servers, where `*` is an id. None of them changes anything there,
 /// and none of them tells a password or lets somebody join a server.
-const QUESTIONS: [&str; 87] = [
+const QUESTIONS: [&str; 88] = [
     "live/campaign/official",
     "live/campaign/weekly-shorts",
     "live/campaign/weekly-grands",
@@ -138,6 +138,7 @@ const QUESTIONS: [&str; 87] = [
     "meet/matchmaking/*/player-status",
     "meet/matchmaking/*/progression/players",
     "meet/matchmaking/*/stats/*",
+    "meet/me/competitions",
     "meet/me/competitions/current",
     "meet/me/matches",
     "meet/me/super-royal/current",
@@ -145,8 +146,16 @@ const QUESTIONS: [&str; 87] = [
     "meet/super-royal/stats/*",
 ];
 
+/// What the game's scripts want to have done: get into a room, and wear or take off a club's tag. Only a
+/// server of the user's own hears that.
+const ORDERS: [&str; 3] =
+    ["live/token/channel/*/join", "live/token/club/*/room/*/join", "live/token/club/*/tag"];
+
 /// The records of players.
 const RECORDS: &str = "prod.trackmania.core.nadeo.online/v2/mapRecords/by-account/";
+
+/// The club tags that players wear.
+const TAGS: &str = "prod.trackmania.core.nadeo.online/accounts/clubTags/";
 
 const NAMES: &str = "api.trackmania.com/api/display-names";
 
@@ -166,31 +175,42 @@ pub fn nadeo(url: &str) -> Option<Nadeo> {
     if url == OWN_ACCOUNT {
         return Some(Nadeo::Account);
     }
-    let is_plain = |text: &str, others: &str| {
-        text.chars().all(|letter| letter.is_ascii_alphanumeric() || others.contains(letter))
-    };
     let (address, question) = url.strip_prefix("https://")?.split_once('?').unwrap_or((&url[8..], ""));
-    let is_id = |part: &str| !part.is_empty() && !part.starts_with('.') && is_plain(part, "-_.");
-    let fits = |address: &str, pattern: &str| {
-        let (mut parts, mut wanted) = (address.split('/'), pattern.split('/'));
-        loop {
-            match (parts.next(), wanted.next()) {
-                (None, None) => return true,
-                (Some(part), Some(wanted)) if part == wanted || (wanted == "*" && is_id(part)) => {}
-                _ => return false,
-            }
-        }
-    };
-    let service =
-        SERVICES.iter().find_map(|(site, name)| Some(format!("{name}{}", address.strip_prefix(site)?)));
-    let kind = match service {
+    let kind = match service(address) {
         Some(asked) if QUESTIONS.iter().any(|pattern| fits(&asked, pattern)) => Nadeo::Service,
-        None if address == RECORDS => Nadeo::Core,
+        None if [RECORDS, TAGS].contains(&address) => Nadeo::Core,
         None if address == NAMES => Nadeo::Names,
         None if FILES.iter().any(|pattern| fits(address, pattern)) => Nadeo::File,
         _ => return None,
     };
     is_plain(question, "-_.~%&=,[]").then_some(kind)
+}
+
+/// Whether an address is one of [`ORDERS`].
+pub fn is_order(url: &str) -> bool {
+    let asked = url.strip_prefix("https://").and_then(service);
+    asked.is_some_and(|asked| ORDERS.iter().any(|pattern| fits(&asked, pattern)))
+}
+
+/// A question to one of the services, in the way of [`QUESTIONS`].
+fn service(address: &str) -> Option<String> {
+    SERVICES.iter().find_map(|(site, name)| Some(format!("{name}{}", address.strip_prefix(site)?)))
+}
+
+fn is_plain(text: &str, others: &str) -> bool {
+    text.chars().all(|letter| letter.is_ascii_alphanumeric() || others.contains(letter))
+}
+
+fn fits(address: &str, pattern: &str) -> bool {
+    let is_id = |part: &str| !part.is_empty() && !part.starts_with('.') && is_plain(part, "-_.");
+    let (mut parts, mut wanted) = (address.split('/'), pattern.split('/'));
+    loop {
+        match (parts.next(), wanted.next()) {
+            (None, None) => return true,
+            (Some(part), Some(wanted)) if part == wanted || (wanted == "*" && is_id(part)) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// Write a text so that it can be a part of an address.
@@ -223,6 +243,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_own_server_gets_orders() {
+        const LIVE: &str = "https://live-services.trackmania.nadeo.live/api/token";
+        for path in ["channel/daily/join", "club/9/room/1/join", "club/9/tag"] {
+            let url = format!("{LIVE}/{path}");
+            assert!(is_order(&url) && nadeo(&url).is_none(), "{path}");
+        }
+        let others = ["channel/daily", "club/9/room/1/get-password", "club/../room/1/join", "club/9/pin"];
+        for path in others {
+            assert!(!is_order(&format!("{LIVE}/{path}")), "{path}");
+        }
+    }
+
+    #[test]
     fn only_track_sites_are_reached() {
         for url in ["https://trackmania.exchange/api/maps?id=1", "https://images.mania.exchange/a.png"] {
             assert!(is_allowed(url), "{url}");
@@ -249,6 +282,7 @@ mod tests {
         assert_eq!(nadeo("https://core.trackmania.nadeo.live/maps/1-a/file"), Some(Nadeo::File));
         const CORE: &str = "https://prod.trackmania.core.nadeo.online";
         assert_eq!(nadeo(&format!("{CORE}/v2/mapRecords/by-account/?mapId=a")), Some(Nadeo::Core));
+        assert_eq!(nadeo(&format!("{CORE}/accounts/clubTags/?accountIdList=a,b")), Some(Nadeo::Core));
         assert_eq!(nadeo("https://core.trackmania.nadeo.live/mapRecords/1-a/replay"), Some(Nadeo::File));
         for path in ["/v2/authentication/token/basic", "/v2/mapRecords/", "/mapRecords/a"] {
             assert_eq!(nadeo(&format!("{CORE}{path}")), None, "{path}");

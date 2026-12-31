@@ -19,6 +19,11 @@ pub fn read(url: &str) -> Answer {
     done.take()
 }
 
+/// Rooms need connections that pages may not open, and nothing else changes from here.
+pub fn order(_url: &str) -> Answer {
+    Err("browsers play alone".into())
+}
+
 /// Ask a site, and hand its answer to `then` on another thread.
 pub fn ask(url: String, then: impl FnOnce(Answer) + Send + 'static) {
     super::fetch::ask(&format!("{RELAY}{}", encode(&url)), move |status, content| {

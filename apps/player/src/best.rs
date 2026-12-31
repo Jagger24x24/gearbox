@@ -10,26 +10,24 @@ use anyhow::{Context, Result, ensure};
 use gearbox_engine::{Controls, Session};
 use gearbox_gbx::Replay;
 use gearbox_gbx::map::MapHeader;
-use gearbox_gbx::record::VehicleSample;
+use gearbox_gbx::record::{Entity, VehicleSample};
 use gearbox_menus::Label;
 use gearbox_packs::install::{self, Game as Install};
 use gearbox_render::frame::Frame;
 use gearbox_render::models::lerp_frame;
-use gearbox_run::{Record, Run};
+pub use gearbox_run::RESPAWN_ACTION;
+use gearbox_run::{OVERRUN_TICKS, Record, Run};
 use gearbox_world::Prepared;
 use glam::{Mat3, Quat, Vec3};
+use serde_json::Value;
 
 use crate::formatted;
 use crate::profile::hue;
 use crate::race::read_car;
-use crate::wardrobe::CarSource;
+use crate::wardrobe::{CarSource, country_code};
 
 /// Runs keep the car of every second tick.
 pub const SAMPLE_TICKS: usize = 2;
-/// How the inputs of a run note a respawn.
-pub const RESPAWN_ACTION: u32 = 0x20;
-/// A run that is not over this long after its inputs doesn't finish.
-const OVERRUN_TICKS: usize = 100;
 /// How far the front wheels of a recorded car turn, in radians.
 pub const WHEEL_STEER: f32 = -0.436;
 
@@ -101,18 +99,31 @@ impl Best {
         })
     }
 
+    /// The run of somebody on the player's own server, driven again from the start.
+    pub fn from_server(content: &[u8], session: &Session) -> Result<Self> {
+        let answer: Value = serde_json::from_slice(content)?;
+        let text = |name: &str| answer[name].as_str().unwrap_or_default();
+        let country = text("zone").rsplit('|').next().and_then(country_code);
+        let label = Label { name: text("name").into(), trigram: String::new() };
+        let run = Self::drive(&Run::parse(text("run"))?, session).context("the ghost doesn't finish")?;
+        Ok(Self {
+            skin: Some(country.map_or(CarSource::World, CarSource::Country)),
+            label: Some(label),
+            ..run
+        })
+    }
+
     fn from_run(file: &Path, session: &Session) -> Result<Self> {
-        let inputs = Run::read(file)?;
+        Self::drive(&Run::read(file)?, session).with_context(|| format!("{} doesn't finish", file.display()))
+    }
+
+    fn drive(inputs: &Run, session: &Session) -> Option<Self> {
         let controls = |tick: usize| inputs.controls.get(tick).copied();
         let drive = |session: &mut Session, tick: usize| {
-            if inputs.actions.get(tick).is_some_and(|action| action & RESPAWN_ACTION != 0) {
-                session.respawn(false);
-            }
-            session.step(controls(tick).unwrap_or_default());
+            inputs.drive(session, tick);
             true
         };
         drive_again(session.clone(), inputs.controls.len(), controls, drive)
-            .with_context(|| format!("{} doesn't finish", file.display()))
     }
 
     /// Where the run was at each time.
@@ -124,12 +135,16 @@ impl Best {
 /// The run as the replay itself shows it, for when the engine doesn't reach the same finish. It has
 /// the car's place and pedals, but not how its wheels move.
 fn recorded(replay: &Replay, start: Frame) -> Vec<Frame> {
+    let finished = replay.ghosts.iter().find(|ghost| ghost.race_time_ms.is_some());
+    run_of(finished.into_iter().flat_map(|ghost| ghost.record_entities()), start)
+}
+
+/// The drive of a recorded car, after `start`.
+pub fn run_of<'a>(entities: impl IntoIterator<Item = &'a Entity>, start: Frame) -> Vec<Frame> {
     const STEP_MS: i32 = 10 * SAMPLE_TICKS as i32;
     const WHEEL_RADIUS: f32 = 0.36;
-    let finished = replay.ghosts.iter().find(|ghost| ghost.race_time_ms.is_some());
-    let samples: Vec<(i32, &VehicleSample)> = finished
+    let samples: Vec<(i32, &VehicleSample)> = entities
         .into_iter()
-        .flat_map(|ghost| ghost.record_entities())
         .flat_map(|entity| &entity.samples)
         .filter_map(|sample| Some((sample.time_ms, sample.vehicle.as_ref()?)))
         .collect();
@@ -217,7 +232,7 @@ pub fn folder() -> PathBuf {
 }
 
 /// Where this player keeps its best run on a map.
-fn run_file(map_uid: &str) -> Option<PathBuf> {
+pub fn run_file(map_uid: &str) -> Option<PathBuf> {
     best_file(map_uid, "inputs")
 }
 

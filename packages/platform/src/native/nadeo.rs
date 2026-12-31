@@ -15,6 +15,7 @@ use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
 use serde_json::Value;
 
+use super::dirs;
 use super::internet::Answer;
 use crate::sites::Nadeo;
 
@@ -290,7 +291,7 @@ fn keep_on_disk(url: &str, content: &[u8]) {
     let _ = fs::write(&half, content).and_then(|()| fs::rename(&half, &file));
 }
 
-fn receive(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Answer {
+pub(super) fn receive(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Answer {
     let mut response = response.map_err(|error| error.to_string())?;
     let content = response.body_mut().with_config().limit(LARGEST_ANSWER).read_to_vec();
     Ok((response.status().as_u16(), content.map_err(|error| error.to_string())?))
@@ -319,7 +320,7 @@ fn credentials(first: &str, second: &str) -> Result<(String, String), String> {
     pair.ok_or_else(|| format!("{} needs a line {first}= and a line {second}=", file.display()))
 }
 
-fn value_in(text: &str, name: &str) -> Option<String> {
+pub(super) fn value_in(text: &str, name: &str) -> Option<String> {
     let mut lines = text.lines().filter_map(|line| line.trim().split_once('='));
     let value = lines.find(|(found, _)| found.trim() == name)?.1.trim();
     let bare = ['"', '\''].iter().find_map(|&mark| value.strip_prefix(mark)?.strip_suffix(mark));

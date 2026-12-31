@@ -18,6 +18,7 @@ use glam::{DVec3, Mat4, Vec3};
 
 use crate::home::{lamplit, new_picture};
 use crate::hud::Hud;
+use crate::settings::Settings;
 use crate::theme::Art;
 use crate::wardrobe::CarSource;
 
@@ -130,11 +131,12 @@ impl Showroom {
     }
 
     /// Draw the model into the pictures that the garage's page shows.
-    pub fn draw(&mut self, install: &Install, gpu: &Gpu, hud: &mut Hud, seconds: f32) {
+    pub fn draw(&mut self, install: &Install, gpu: &Gpu, hud: &mut Hud, settings: &Settings, seconds: f32) {
         self.waited += seconds;
         self.seconds += seconds;
         self.follow(install, gpu);
         let Some(stage) = &mut self.stage else { return };
+        stage.renderer.set_quality(settings.quality());
         let size = hud.backdrop_size();
         let fits = |[picture, _]: &mut [wgpu::Texture; 2]| [picture.width(), picture.height()] == size;
         let pictures = self.pictures.take_if(fits).unwrap_or_else(|| {

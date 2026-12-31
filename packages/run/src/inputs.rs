@@ -2,7 +2,13 @@ use gearbox_platform::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use gearbox_engine::Controls;
+use gearbox_engine::race::RaceState;
+use gearbox_engine::{Controls, Session};
+
+/// How the inputs of a run note a respawn.
+pub const RESPAWN_ACTION: u32 = 0x20;
+/// A run that is not over this long after its inputs doesn't finish.
+pub const OVERRUN_TICKS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -105,6 +111,23 @@ impl Run {
 
     pub fn action_at(&self, race_ms: i32) -> u32 {
         self.index(race_ms).and_then(|i| self.actions.get(i).copied()).unwrap_or_default()
+    }
+
+    /// Drive one tick of the run.
+    pub fn drive(&self, session: &mut Session, tick: usize) {
+        if self.actions.get(tick).is_some_and(|action| action & RESPAWN_ACTION != 0) {
+            session.respawn(false);
+        }
+        session.step(self.controls.get(tick).copied().unwrap_or_default());
+    }
+
+    /// Drive the run from the start of a track to its finish, if it gets there.
+    pub fn finish(&self, mut session: Session) -> Option<RaceState> {
+        session.track_respawns();
+        (0..self.controls.len() + OVERRUN_TICKS).find_map(|tick| {
+            self.drive(&mut session, tick);
+            session.race().filter(|race| race.finish.is_some())
+        })
     }
 
     pub fn set(&mut self, race_ms: i32, c: Controls) {

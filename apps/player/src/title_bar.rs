@@ -44,9 +44,11 @@ enum Button {
 }
 
 impl Button {
-    /// A browser keeps the buttons of its window to itself.
+    /// A browser keeps the buttons of its window to itself, and a phone has no windows.
     const ALL: &[Self] = if cfg!(target_arch = "wasm32") {
         &[Self::Settings, Self::Volumes, Self::FullScreen]
+    } else if cfg!(target_os = "android") {
+        &[Self::Settings, Self::Volumes]
     } else {
         &[Self::Settings, Self::Volumes, Self::Minimize, Self::FullScreen, Self::Close]
     };

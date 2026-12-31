@@ -84,6 +84,8 @@ pub struct Material {
     pub gameplay_id: Option<u8>,
     pub textures: Vec<TextureBinding>,
     pub terrain: Option<Terrain>,
+    /// The layer of its region's ground that it looks like from above, if it has pictures of its own.
+    pub ground_layer: Option<String>,
     pub base_color: Option<[f32; 4]>,
     /// The game's material that a custom one looks like.
     pub link: Option<String>,
@@ -199,6 +201,8 @@ pub struct VisualCache {
     texture_ids: HashMap<String, TextureId>,
     /// What grows on the ground of a vista, by the picture of that ground.
     pub plants: HashMap<TextureId, Vec<Plants>>,
+    /// The pictures of the layers of the ground, by their names.
+    pub ground_layers: HashMap<String, TextureId>,
     embedded: HashMap<String, Vec<u8>>,
     embedded_models: HashMap<String, String>,
     /// What the stadium car wears instead of the default.
@@ -229,6 +233,7 @@ impl VisualCache {
             material_ids: HashMap::new(),
             texture_ids: HashMap::new(),
             plants: HashMap::new(),
+            ground_layers: HashMap::new(),
             embedded: HashMap::new(),
             embedded_models: HashMap::new(),
             skin: None,

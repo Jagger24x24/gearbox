@@ -46,3 +46,9 @@ pub struct Rival {
     pub rank: usize,
     pub frame: Frame,
 }
+
+/// The way into a room, which is good once.
+pub struct Room {
+    pub address: String,
+    pub ticket: String,
+}

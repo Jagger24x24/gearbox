@@ -29,7 +29,11 @@ const HALF_CAPITAL: f32 = 0.28;
 const LEAN: f32 = 0.18;
 
 /// How the HUD sees its target, for the colors to mix as they are on the screen.
-pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+pub const FORMAT: wgpu::TextureFormat = if cfg!(target_os = "android") {
+    wgpu::TextureFormat::Rgba8Unorm
+} else {
+    wgpu::TextureFormat::Bgra8Unorm
+};
 
 pub type Color = [u8; 4];
 
@@ -140,11 +144,17 @@ struct GameFont {
     pages: HashMap<u16, usize>,
 }
 
-/// The letters that no game font has, drawn at the size they are used.
-struct BuiltInFont {
+/// The fonts of the letters that no game font has.
+#[derive(Clone)]
+pub struct BuiltInLetters {
     font: FontArc,
     /// The game has its icons in a font of its program, and Openplanet brings the same ones.
     icons: Option<FontArc>,
+}
+
+/// The letters that no game font has, drawn at the size they are used.
+struct BuiltInFont {
+    letters_of: BuiltInLetters,
     atlas: wgpu::Texture,
     letters: HashMap<(char, u32), Letter>,
     shelf: [u32; 3],
@@ -180,6 +190,10 @@ pub struct Hud {
     view: [f32; 4],
     /// What is drawn has to stay inside of this too, in pixels.
     clip: Option<[f32; 4]>,
+    /// How much of everything shows, from 0 to 1.
+    opacity: f32,
+    /// The textures that are kept by their names.
+    named: HashMap<String, TextureId>,
     /// How large everything is drawn, compared with the usual size.
     scale: f32,
     /// The number of that part, for each to fade on its own.
@@ -272,7 +286,12 @@ impl Hud {
             sampler,
             textures: Vec::new(),
             free_textures: Vec::new(),
-            built_in: BuiltInFont { font, icons: None, atlas, letters: HashMap::new(), shelf: [0; 3] },
+            built_in: BuiltInFont {
+                letters_of: BuiltInLetters { font, icons: None },
+                atlas,
+                letters: HashMap::new(),
+                shelf: [0; 3],
+            },
             fonts: HashMap::new(),
             asked_pages: HashSet::new(),
             missing_pages: Vec::new(),
@@ -283,6 +302,8 @@ impl Hud {
             window: [1.0; 2],
             view: [0.0, 0.0, 1.0, 1.0],
             clip: None,
+            opacity: 1.0,
+            named: HashMap::new(),
             scale: 1.0,
             view_number: 0,
             hot: Vec::new(),
@@ -339,7 +360,7 @@ impl Hud {
 
     /// Take the icons between the letters of a text from this file.
     pub fn add_icons(&mut self, file: Vec<u8>) -> Result<()> {
-        self.built_in.icons = Some(FontArc::try_from_vec(file)?);
+        self.built_in.letters_of.icons = Some(FontArc::try_from_vec(file)?);
         Ok(())
     }
 
@@ -413,6 +434,11 @@ impl Hud {
         Some(self.fonts.get(&face)?.font.clone())
     }
 
+    /// The letters that stand in for those that the game's fonts don't have.
+    pub fn built_in_letters(&self) -> BuiltInLetters {
+        self.built_in.letters_of.clone()
+    }
+
     pub fn has(&self, art: Art) -> bool {
         self.pictures.contains_key(&art)
     }
@@ -444,6 +470,21 @@ impl Hud {
     /// Draw only on a part of the target, around its own middle. The units keep their size.
     pub fn view_part(&mut self, number: usize, area: [f32; 4]) {
         (self.view_number, self.view, self.scale, self.clip) = (number, area, 1.0, None);
+    }
+
+    /// Show everything from here on only partly, or fully at 1.
+    pub fn fade_to(&mut self, opacity: f32) {
+        self.opacity = opacity;
+    }
+
+    /// The texture with a name, which is made only once.
+    pub fn named_texture(&mut self, name: &str, data: &TexData) -> TextureId {
+        if let Some(&texture) = self.named.get(name) {
+            return texture;
+        }
+        let texture = self.add_texture(data);
+        self.named.insert(name.into(), texture);
+        texture
     }
 
     /// Cut off what is outside of an area, given by its left, bottom, right and top edge.
@@ -525,6 +566,8 @@ impl Hud {
         }
         let [left, top, right, bottom] = source;
         let uvs = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        let [red, green, blue, alpha] = color;
+        let color = [red, green, blue, (f32::from(alpha) * self.opacity) as u8];
         let corner = |i: usize| Corner {
             position: [places[i][0] / self.window[0] * 2.0 - 1.0, 1.0 - places[i][1] / self.window[1] * 2.0],
             uv: uvs[i],
@@ -548,6 +591,12 @@ impl Hud {
         let middle = SOLID as f32 / 2.0 / ATLAS as f32;
         let places = self.places(area);
         self.quad(0, Paint::Coverage, places, [middle; 4], color);
+    }
+
+    pub fn triangle(&mut self, corners: [[f32; 2]; 3], color: Color) {
+        let middle = SOLID as f32 / 2.0 / ATLAS as f32;
+        let [a, b, c] = corners.map(|corner| self.pixel(corner));
+        self.quad(0, Paint::Coverage, [a, b, c, c], [middle; 4], color);
     }
 
     fn places(&self, [left, middle, width, height]: [f32; 4]) -> [[f32; 2]; 4] {
@@ -827,6 +876,24 @@ fn game_letter(glyph: &Glyph) -> Letter {
     }
 }
 
+impl BuiltInLetters {
+    /// The font that has a character, and what stands in for it if none does.
+    fn find(&self, character: char) -> (&FontArc, char) {
+        let has_letter = |font: &&FontArc| font.glyph_id(character).0 != 0;
+        match [Some(&self.font), self.icons.as_ref()].into_iter().flatten().find(has_letter) {
+            Some(font) => (font, character),
+            None if ICONS.contains(&character) => (&self.font, ' '),
+            None => (&self.font, '?'),
+        }
+    }
+
+    /// The width of a character, as a share of the height of a line.
+    pub fn width(&self, character: char) -> f32 {
+        let (font, shown) = self.find(character);
+        font.as_scaled(1.0).h_advance(font.glyph_id(shown))
+    }
+}
+
 impl BuiltInFont {
     fn is_filling_up(&self) -> bool {
         self.shelf[1] + self.shelf[2] > ATLAS / 2
@@ -857,14 +924,8 @@ impl BuiltInFont {
         if let Some(&letter) = self.letters.get(&(character, pixels)) {
             return letter;
         }
-        let has_letter = |font: &&FontArc| font.glyph_id(character).0 != 0;
-        let found = [Some(&self.font), self.icons.as_ref()].into_iter().flatten().find(has_letter);
-        let shown = match found {
-            Some(_) => character,
-            None if ICONS.contains(&character) => ' ',
-            None => '?',
-        };
-        let font = found.unwrap_or(&self.font).as_scaled(pixels as f32);
+        let (font, shown) = self.letters_of.find(character);
+        let font = font.as_scaled(pixels as f32);
         let id = font.glyph_id(shown);
         let mut letter = Letter { source: [0.0; 4], area: [0.0; 4], advance: font.h_advance(id) };
         if let Some(outline) = font.outline_glyph(id.with_scale(pixels as f32)) {

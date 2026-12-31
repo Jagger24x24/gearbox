@@ -156,9 +156,14 @@ impl Race {
 
     /// The same track for another driver, without any run so far.
     pub fn another(&self) -> Self {
+        Self::new(self.start_session(), None, None)
+    }
+
+    /// The car at the start, to drive another run from there.
+    pub fn start_session(&self) -> Session {
         let mut session = self.session.clone();
         session.restore(&self.start);
-        Self::new(session, None, None)
+        session
     }
 
     /// Race over one lap against other players' runs, and forget the best run.

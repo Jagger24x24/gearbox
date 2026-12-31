@@ -40,18 +40,15 @@ pub fn grow(
         .iter()
         .map(|(&ground, sets)| (ground, sets.iter().map(Sorted::new).collect::<Vec<_>>()))
         .collect();
-    let has_plants = |part: &&Placed| {
-        let material = cache.materials.get(part.material);
-        material.and_then(|material| material.terrain.as_ref()).is_some()
-    };
+    let soil = |material: usize| Soil::of(cache, cache.materials.get(material)?);
+    let has_plants = |part: &&Placed| soil(part.material).is_some();
     let mut grounds: Vec<Place> =
         placed.iter().filter(has_plants).map(|part| (part.mesh, part.part, part.material)).collect();
     grounds.sort_unstable();
     grounds.dedup();
     let grown = in_parallel(grounds.len(), |number| {
         let (mesh, part, material) = grounds[number];
-        let terrain = cache.materials[material].terrain.as_ref();
-        let ground = Ground { mesh: &cache.meshes[mesh], part, terrain: terrain.expect("only ground") };
+        let ground = Ground { mesh: &cache.meshes[mesh], part, soil: soil(material).expect("only ground") };
         ground.grow(&sorted)
     });
     let mut patches: HashMap<Place, Vec<(usize, usize)>> = HashMap::new();
@@ -67,9 +64,7 @@ pub fn grow(
     let on = |part: &Placed| {
         let patches = patches.get(&(part.mesh, part.part, part.material)).into_iter().flatten();
         // Like the ground under them, which only has light of its own where it is of one material.
-        let is_one = |terrain: &tv::Terrain| terrain.layers.is_some();
-        let has_light =
-            cache.materials.get(part.material).and_then(|m| m.terrain.as_ref()).is_some_and(is_one);
+        let has_light = matches!(soil(part.material), Some(Soil::One(_)));
         let part = Placed { patch: part.patch.filter(|_| has_light), ..*part };
         patches.map(move |&(mesh, material)| Placed { mesh, part: 0, material, ..part })
     };
@@ -94,21 +89,41 @@ impl<'a> Sorted<'a> {
     }
 }
 
+/// What a part of the ground is made of.
+#[derive(Clone, Copy)]
+enum Soil<'a> {
+    /// The picture of the only layer that shows from above.
+    One(tv::TextureId),
+    /// Every vertex has layers of its own.
+    Mixed(&'a tv::Terrain),
+}
+
+impl<'a> Soil<'a> {
+    fn of(cache: &VisualCache, material: &'a tv::Material) -> Option<Self> {
+        let Some(terrain) = &material.terrain else {
+            return cache.ground_layers.get(material.ground_layer.as_ref()?).copied().map(Self::One);
+        };
+        let Some(layers) = &terrain.layers else { return Some(Self::Mixed(terrain)) };
+        terrain.textures.get(usize::from(layers.top)).copied().map(Self::One)
+    }
+}
+
 struct Ground<'a> {
     mesh: &'a tv::Mesh,
     part: usize,
-    terrain: &'a tv::Terrain,
+    soil: Soil<'a>,
 }
 
 impl Ground<'_> {
     /// How much of the ground at a vertex is this.
     fn share(&self, vertex: usize, ground: tv::TextureId) -> f32 {
-        let is_it = |layers: &tv::TerrainLayers| {
-            self.terrain.textures.get(usize::from(layers.top)).is_some_and(|&top| top == ground)
+        let terrain = match self.soil {
+            Soil::One(top) => return f32::from(u8::from(top == ground)),
+            Soil::Mixed(terrain) => terrain,
         };
-        if let Some(layers) = &self.terrain.layers {
-            return f32::from(u8::from(is_it(layers)));
-        }
+        let is_it = |layers: &tv::TerrainLayers| {
+            terrain.textures.get(usize::from(layers.top)).is_some_and(|&top| top == ground)
+        };
         let Some(layers) = self.mesh.terrain_layers.get(vertex) else { return 0.0 };
         let color = self.mesh.colors.first().and_then(|colors| colors.get(vertex));
         let [red, green] = color.map_or([1.0, 0.0], |&[red, green, ..]| [red, green]);
@@ -254,15 +269,12 @@ mod tests {
         let plant = |x: f32| Plant { at: [x, 0.3], width: 1.0, height: 2.0, sprite: [0.0; 4], root: 0.1 };
         let plants = Plants { picture: 5, tile: 16.0, plants: vec![plant(0.1), plant(0.6)] };
         let sorted = HashMap::from([(3, vec![Sorted::new(&plants)])]);
-        let layers = Some(tv::TerrainLayers { side: 0, top: 1, broad: 0 });
-        let grass = tv::Terrain { textures: vec![2, 3], layers };
         let mesh = field();
-        let grown = Ground { mesh: &mesh, part: 0, terrain: &grass }.grow(&sorted);
+        let grown = Ground { mesh: &mesh, part: 0, soil: Soil::One(3) }.grow(&sorted);
         assert_eq!(grown.len(), 4, "one patch for each 16 m");
         assert!(grown.iter().all(|(picture, patch)| *picture == 5 && patch.vertices.len() == 8));
         assert!(grown.iter().flat_map(|(_, patch)| &patch.vertices).all(|vertex| vertex.pos[1] == 1.0));
-        let sand = tv::Terrain { textures: vec![3, 2], layers };
-        assert!(Ground { mesh: &mesh, part: 0, terrain: &sand }.grow(&sorted).is_empty());
+        assert!(Ground { mesh: &mesh, part: 0, soil: Soil::One(2) }.grow(&sorted).is_empty());
     }
 
     #[test]

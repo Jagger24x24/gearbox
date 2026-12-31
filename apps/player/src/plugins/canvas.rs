@@ -107,6 +107,12 @@ pub struct Canvas {
     icons: Option<usize>,
 }
 
+/// NanoVG's sizes are those of a letter's square, but only for the letters: lines and the places on them go
+/// by the size as the whole height, just like here.
+fn em_scale(font: &FontVec) -> f32 {
+    font.units_per_em().map_or(1.0, |units| font.height_unscaled() / units)
+}
+
 fn point_at(call: &Call, place: usize) -> Result<(Vec2, usize)> {
     match call.get(place)? {
         Value::Vector(_, [x, y, ..]) => Ok((Vec2::new(*x, *y), place + 1)),
@@ -516,7 +522,7 @@ impl Canvas {
         let mut before: Option<(usize, GlyphId)> = None;
         for letter in text.chars().filter(|letter| !letter.is_control()) {
             let (font, id) = self.find_letter(letter);
-            let scaled = self.fonts[font].as_scaled(self.state.size);
+            let scaled = self.fonts[font].as_scaled(self.state.size * em_scale(&self.fonts[font]));
             if let Some((_, last)) = before.filter(|(other, _)| *other == font) {
                 x += scaled.kern(last, id);
             }
@@ -583,7 +589,9 @@ impl Canvas {
 
     fn add_letter(&mut self, key: LetterKey, pixels: f32) {
         let (font, id, _) = key;
-        let Some(outline) = self.fonts[font].outline_glyph(id.with_scale(pixels)) else {
+        let Some(outline) =
+            self.fonts[font].outline_glyph(id.with_scale(pixels * em_scale(&self.fonts[font])))
+        else {
             self.letters.insert(key, Letter { source: None, area: [0.0; 4] });
             return;
         };

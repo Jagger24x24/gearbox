@@ -12,6 +12,7 @@ use crate::{Answer, Question};
 const NAMES: &str = "https://api.trackmania.com/api/display-names?";
 const MAPS: &str = "https://live-services.trackmania.nadeo.live/api/token/map/get-multiple?mapUidList=";
 const RECORDS: &str = "https://prod.trackmania.core.nadeo.online/v2/mapRecords/by-account/";
+const TAGS: &str = "https://prod.trackmania.core.nadeo.online/accounts/clubTags/?accountIdList=";
 /// How many names or maps are asked for at once.
 const PART: usize = 50;
 const FOUND: i32 = 200;
@@ -63,7 +64,11 @@ impl Questions {
 
 /// Read an address now, and wait for it.
 pub fn read(address: &str) -> Answer {
-    match internet::read(address) {
+    answer_of(internet::read(address))
+}
+
+fn answer_of(answer: internet::Answer) -> Answer {
+    match answer {
         Ok((status, content)) => {
             Answer { status: status.into(), body: String::from_utf8_lossy(&content).into_owned() }
         }
@@ -79,7 +84,9 @@ pub fn names(accounts: &[String]) -> Answer {
 fn answer_to(question: Question, names: &Mutex<Map<String, Value>>) -> Answer {
     match question {
         Question::Address(address) => read(&address),
+        Question::Order(address) => answer_of(internet::order(&address)),
         Question::Names(accounts) => names_of(&accounts, names),
+        Question::Tags(accounts) => tags(&accounts),
         Question::Maps(ids) => maps(&ids),
         Question::Records { accounts, track, season, mode } => {
             records(&accounts, track, season.as_deref(), &mode)
@@ -108,6 +115,26 @@ fn names_of(accounts: &[String], names: &Mutex<Map<String, Value>>) -> Answer {
     let found: Map<String, Value> =
         accounts.iter().filter_map(|account| Some((account.clone(), known.get(account)?.clone()))).collect();
     Answer { status: FOUND, body: Value::Object(found).to_string() }
+}
+
+/// The club tags of those who wear one, by their accounts.
+fn tags(accounts: &[String]) -> Answer {
+    // A single unknown one would fail them all, like those of guests on the same screen.
+    let is_known = |account: &&String| account.len() == 36 && !account.starts_with("00000000-");
+    let accounts: Vec<&str> = accounts.iter().filter(is_known).map(String::as_str).collect();
+    let mut tags = Map::new();
+    for part in accounts.chunks(PART) {
+        let answer = read(&format!("{TAGS}{}", part.join(",")));
+        if answer.status != FOUND {
+            return answer;
+        }
+        let found: Value = serde_json::from_str(&answer.body).unwrap_or_default();
+        let found = found.as_array().into_iter().flatten();
+        tags.extend(
+            found.filter_map(|tag| Some((tag["accountId"].as_str()?.into(), tag["clubTag"].clone()))),
+        );
+    }
+    Answer { status: FOUND, body: Value::Object(tags).to_string() }
 }
 
 fn maps(ids: &[String]) -> Answer {

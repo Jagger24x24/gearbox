@@ -22,8 +22,14 @@ use crate::sight::Sight;
 use crate::trodden::Trodden;
 use crate::visual::tex_data;
 
-pub const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+/// What the screens of the system take. Those of phones have red first.
+pub const COLOR: wgpu::TextureFormat = if cfg!(target_os = "android") {
+    wgpu::TextureFormat::Rgba8UnormSrgb
+} else {
+    wgpu::TextureFormat::Bgra8UnormSrgb
+};
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The samples of a pixel where edges are smooth.
 const SAMPLES: u32 = 4;
 /// How many pictures the scene's shader reads with rays.
 const RAY_TEXTURES: u32 = 21;
@@ -93,6 +99,35 @@ impl Gpu {
         };
         let (device, queue) = adapter.request_device(&wanted).await?;
         Ok(Self { device, queue, adapter: adapter.get_info().name, timestamps, bc, rays })
+    }
+}
+
+/// How much work goes into the pictures. All of it, unless told otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quality {
+    /// The share of the pixels along each side that are drawn, before the picture is made as large as it
+    /// has to be.
+    pub scale: f32,
+    pub smooths_edges: bool,
+    pub shades_corners: bool,
+    pub grows_plants: bool,
+    pub draws_clouds: bool,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self { scale: 1.0, smooths_edges: true, shades_corners: true, grows_plants: true, draws_clouds: true }
+    }
+}
+
+impl Quality {
+    fn samples(self) -> u32 {
+        if self.smooths_edges { SAMPLES } else { 1 }
+    }
+
+    /// The size to draw a picture of `size` in.
+    fn drawn(self, size: [u32; 2]) -> [u32; 2] {
+        size.map(|side| ((side as f32 * self.scale).round() as u32).max(1))
     }
 }
 
@@ -178,11 +213,21 @@ impl DynBuf {
 
 struct Targets {
     size: [u32; 2],
+    /// What the scene is drawn on, with the samples of the quality.
     msaa: wgpu::TextureView,
+    /// The whole picture, where it still has to be made larger or has only one sample.
+    drawn: Option<Drawn>,
     depth: wgpu::TextureView,
     corners: CornerTargets,
     /// The picture before there is water in it.
     below_water: wgpu::TextureView,
+}
+
+/// A picture that is copied to where it has to be at the end.
+#[derive(Clone)]
+struct Drawn {
+    picture: wgpu::TextureView,
+    bind: wgpu::BindGroup,
 }
 
 /// The roughness of the game's platforms, 0.63, for surfaces without a map of it.
@@ -241,7 +286,12 @@ struct Pipelines {
 
 impl Pipelines {
     /// With `rays`, the light and the mirrors are traced with what is laid out there.
-    fn new(d: &wgpu::Device, layouts: &SceneLayouts<'_>, rays: Option<&wgpu::BindGroupLayout>) -> Self {
+    fn new(
+        d: &wgpu::Device,
+        layouts: &SceneLayouts<'_>,
+        rays: Option<&wgpu::BindGroupLayout>,
+        samples: u32,
+    ) -> Self {
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(shader_source(rays.is_some()).into()),
@@ -339,7 +389,7 @@ impl Pipelines {
                     stencil: Default::default(),
                     bias,
                 }),
-                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: fragment.map(|entry| wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(entry),
@@ -429,7 +479,7 @@ impl Pipelines {
                     bias,
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: SAMPLES,
+                    count: samples,
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
@@ -754,6 +804,9 @@ struct Traced {
 
 pub struct Renderer {
     pub gpu: Gpu,
+    quality: Quality,
+    /// Copies a picture to a larger one.
+    grow: wgpu::RenderPipeline,
     pipes: Pipelines,
     traced: Option<Traced>,
     night: Option<Night>,
@@ -952,8 +1005,11 @@ impl Renderer {
             ground: &array_layout,
             light: &lighting.layout,
         };
-        let pipes = Pipelines::new(d, &layouts, None);
+        let quality = Quality::default();
+        let pipes = Pipelines::new(d, &layouts, None, quality.samples());
         let mut r = Self {
+            quality,
+            grow: grow_pipeline(d),
             pipes,
             traced: None,
             night: None,
@@ -962,7 +1018,7 @@ impl Renderer {
             depth_bind: globals_bind.clone(),
             water_bind: globals_bind.clone(),
             globals_bind,
-            corners: Corners::new(&gpu.device),
+            corners: Corners::new(&gpu.device, quality.samples()),
             no_corners,
             nothing_below,
             store,
@@ -1307,14 +1363,9 @@ impl Renderer {
         self.stop_tracing();
         anyhow::ensure!(self.gpu.rays, "the graphics card can't trace rays");
         anyhow::ensure!(self.lighting.light.is_some() && !self.transparent, "the scene has no light");
-        let layouts = SceneLayouts {
-            globals: &self.globals_layout,
-            texture: &self.tex_layout,
-            ground: &self.array_layout,
-            light: &self.lighting.layout,
-        };
+        let layouts = self.layouts();
         let layout = rays::layout(&self.gpu.device);
-        let mut pipes = Pipelines::new(&self.gpu.device, &layouts, Some(&layout));
+        let mut pipes = Pipelines::new(&self.gpu.device, &layouts, Some(&layout), SAMPLES);
         let trace = pipes.trace.take().context("no pipeline for rays")?;
         let bodies: Vec<_> = statics
             .iter()
@@ -1326,6 +1377,35 @@ impl Renderer {
         self.traced = Some(Traced { pipes, rays });
         self.targets = None;
         Ok(())
+    }
+
+    fn layouts(&self) -> SceneLayouts<'_> {
+        SceneLayouts {
+            globals: &self.globals_layout,
+            texture: &self.tex_layout,
+            ground: &self.array_layout,
+            light: &self.lighting.layout,
+        }
+    }
+
+    /// Put so much work into the next pictures. Rays need smooth edges and the corners.
+    pub fn set_quality(&mut self, quality: Quality) {
+        let is_traced = self.traced.is_some();
+        let quality = Quality {
+            smooths_edges: quality.smooths_edges || is_traced,
+            shades_corners: quality.shades_corners || is_traced,
+            ..quality
+        };
+        if self.quality == quality {
+            return;
+        }
+        let samples = quality.samples();
+        if self.quality.samples() != samples {
+            self.pipes = Pipelines::new(&self.gpu.device, &self.layouts(), None, samples);
+            self.corners = Corners::new(&self.gpu.device, samples);
+        }
+        self.quality = quality;
+        self.targets = None;
     }
 
     pub fn stop_tracing(&mut self) {
@@ -1389,7 +1469,13 @@ impl Renderer {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return;
         }
+        let samples = self.quality.samples();
         let target = |label, format, sample_count| {
+            let copies = if samples == 1 && format != DEPTH {
+                wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST
+            } else {
+                wgpu::TextureUsages::empty()
+            };
             self.gpu
                 .device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -1399,19 +1485,44 @@ impl Renderer {
                     sample_count,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | copies,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
-        let depth = target("depth", DEPTH, SAMPLES);
+        let depth = target("depth", DEPTH, samples);
         let corners = self.corners.targets(&self.gpu.device, size, &depth);
         let color = if self.traced.is_some() { rays::BRIGHT } else { COLOR };
-        let msaa = target("msaa", color, SAMPLES);
+        let msaa = target("msaa", color, samples);
         let below_water = target("below water", color, 1);
-        self.targets = Some(Targets { size, msaa, depth, corners, below_water });
+        let picture = if samples == 1 {
+            Some(msaa.clone())
+        } else {
+            (self.quality.scale < 1.0).then(|| target("drawn", COLOR, 1))
+        };
+        let drawn = picture.map(|picture| Drawn { bind: self.grow_bind(&picture), picture });
+        self.targets = Some(Targets { size, msaa, drawn, depth, corners, below_water });
         self.rebind();
+    }
+
+    fn grow_bind(&self, picture: &wgpu::TextureView) -> wgpu::BindGroup {
+        let smooth = self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("grow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("grow"),
+            layout: &self.grow.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(picture) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&smooth) },
+            ],
+        })
     }
 
     /// Upload a frame's data. `resolve` is a [`COLOR`] target of exactly `size`.
@@ -1422,7 +1533,11 @@ impl Renderer {
         draw: &DrawList,
         resolve: &wgpu::TextureView,
     ) -> Job {
+        let size = self.quality.drawn(size);
         self.ensure_targets(size);
+        let drawn = self.targets.as_ref().and_then(|targets| targets.drawn.clone());
+        let whole = resolve;
+        let resolve = drawn.as_ref().map_or(whole, |drawn| &drawn.picture);
         let rays = self.trace_job(size, view, draw, resolve);
         let q = &self.gpu.queue;
         let lin = |c: u8| (c as f32 / 255.0).powf(2.2);
@@ -1500,6 +1615,9 @@ impl Renderer {
         let mut water = None;
         for &((kind, m, tex), k, e) in &groups {
             let Some(Some(gm)) = self.meshes.get(m.0 as usize) else { continue };
+            if kind == Pass::Plants && !self.quality.grows_plants {
+                continue;
+            }
             if kind == Pass::Water || kind > Pass::Water && draw.water_over_eye.is_some() {
                 water.get_or_insert(draws.len());
             }
@@ -1548,7 +1666,12 @@ impl Renderer {
                 Some(ShadowJob { map: map.clone(), globals: globals.clone(), draws })
             })
             .collect();
-        let has_corners = self.lighting.light.is_some();
+        let is_lit = self.lighting.light.is_some();
+        if draw.water_over_eye.is_some() {
+            water.get_or_insert(draws.len());
+        }
+        // The water needs the depth, even when nothing else needs the corners.
+        let has_corners = is_lit && (self.quality.shades_corners || water.is_some());
         let depth_draws = groups.iter().filter(|_| has_corners).filter_map(|g| self.depth_draw(g)).collect();
         let blank = &self.textures[0];
         let imm = |draws: &mut Vec<Draw>, p: &wgpu::RenderPipeline, b: &DynBuf, n: usize, inst: bool| {
@@ -1564,9 +1687,6 @@ impl Renderer {
                 });
             }
         };
-        if draw.water_over_eye.is_some() {
-            water.get_or_insert(draws.len());
-        }
         imm(&mut draws, &pipes.mesh, &self.dyn_tris, draw.tris.len(), true);
         imm(&mut draws, &pipes.lines, &self.dyn_lines, draw.lines.len(), false);
         for id in &draw.line_sets {
@@ -1587,18 +1707,34 @@ impl Renderer {
         let t = self.targets.as_ref().unwrap();
         let seconds = self.drawn.replace(Instant::now()).map_or(0.0, |before| before.elapsed().as_secs_f32());
         let meter = self.lighting.light.as_ref().filter(|_| !self.transparent).map(|light| {
-            self.lighting.meter.job(&self.gpu.device, &self.gpu.queue, &t.msaa, &light.exposure, seconds)
+            // A picture without samples doesn't need the ones it was made from.
+            let (picture, samples) = match &t.drawn {
+                Some(drawn) if rays.is_none() => (&drawn.picture, 1),
+                _ => (&t.msaa, SAMPLES),
+            };
+            let (d, q) = (&self.gpu.device, &self.gpu.queue);
+            self.lighting.meter.job(d, q, picture, samples, &light.exposure, seconds)
         });
+        let samples = self.quality.samples();
         Job {
             depth_draws,
             depth_globals: self.depth_bind.clone(),
-            corners: has_corners.then(|| self.corners.job(&self.gpu.queue, &t.corners, view.view_proj)),
+            corners: has_corners.then(|| {
+                let shades = self.quality.shades_corners;
+                self.corners.job(&self.gpu.queue, &t.corners, view.view_proj, shades)
+            }),
+            keeps_samples: samples == 1 || (meter.is_some() && (t.drawn.is_none() || rays.is_some())),
             msaa: t.msaa.clone(),
-            resolve: rays.as_ref().map_or(resolve, |rays| &rays.bright).clone(),
+            resolve: (samples > 1).then(|| rays.as_ref().map_or(resolve, |rays| &rays.bright).clone()),
+            growth: drawn.as_ref().map(|drawn| Growth {
+                pipeline: self.grow.clone(),
+                bind: drawn.bind.clone(),
+                target: whole.clone(),
+            }),
             rays,
             blank: blank.clone(),
             depth: t.depth.clone(),
-            globals: self.globals_bind.clone(),
+            globals: if is_lit && !has_corners { &self.depth_bind } else { &self.globals_bind }.clone(),
             water: water.filter(|_| has_corners).map(|first| WaterJob {
                 first,
                 around_eye: draw.water_over_eye.map(|_| pipes.under_water.clone()),
@@ -1627,7 +1763,11 @@ impl Renderer {
     }
 
     fn clouds(&self, view: &View, eye: Vec3) -> Option<(wgpu::RenderPipeline, u32)> {
-        let clouds = self.lighting.clouds.as_ref().filter(|_| view.realistic && !self.transparent)?;
+        let clouds = self
+            .lighting
+            .clouds
+            .as_ref()
+            .filter(|_| view.realistic && !self.transparent && self.quality.draws_clouds)?;
         let puffs = clouds.puffs(self.blown + self.started.elapsed().as_secs_f32(), eye);
         self.gpu.queue.write_buffer(&self.lighting.puffs, 0, bytemuck::cast_slice(&puffs));
         self.lighting.mirror_clouds(&self.gpu.queue, &puffs);
@@ -1746,7 +1886,11 @@ pub struct Job {
     depth_globals: wgpu::BindGroup,
     corners: Option<CornersJob>,
     msaa: wgpu::TextureView,
-    resolve: wgpu::TextureView,
+    /// Whether anything reads them after the last pass.
+    keeps_samples: bool,
+    /// The picture of all samples together, unless there is only one.
+    resolve: Option<wgpu::TextureView>,
+    growth: Option<Growth>,
     rays: Option<RaysJob>,
     /// A texture, where it does not matter which.
     blank: wgpu::BindGroup,
@@ -1763,6 +1907,13 @@ pub struct Job {
     draws: Vec<Draw>,
     meter: Option<MeterJob>,
     pub triangles: u64,
+}
+
+/// Copies the picture to where it has to be.
+struct Growth {
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+    target: wgpu::TextureView,
 }
 
 /// Water reads the picture of everything drawn before it.
@@ -1828,13 +1979,16 @@ pub fn record(enc: &mut wgpu::CommandEncoder, job: &Job, timestamps: Option<&wgp
         rays.record(enc, [&job.depth_globals, &job.blank, &job.lighting]);
     }
     let textures = if job.rays.is_some() { TEXTURES_AFTER_RAYS } else { TEXTURES };
-    let last = if job.meter.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
+    let last = if job.keeps_samples { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("scene"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &job.msaa,
             depth_slice: None,
-            resolve_target: Some(job.water.as_ref().map_or(&job.resolve, |water| &water.below)),
+            resolve_target: job
+                .resolve
+                .as_ref()
+                .map(|resolve| job.water.as_ref().map_or(resolve, |water| &water.below)),
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(job.sky),
                 store: if job.water.is_some() { wgpu::StoreOp::Store } else { last },
@@ -1881,12 +2035,16 @@ pub fn record(enc: &mut wgpu::CommandEncoder, job: &Job, timestamps: Option<&wgp
     play(&mut pass, dry, textures);
     drop(pass);
     if let Some(water) = &job.water {
+        if job.resolve.is_none() {
+            let (from, to) = (job.msaa.texture(), water.below.texture());
+            enc.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &job.msaa,
                 depth_slice: None,
-                resolve_target: Some(&job.resolve),
+                resolve_target: job.resolve.as_ref(),
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: last },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1919,6 +2077,58 @@ pub fn record(enc: &mut wgpu::CommandEncoder, job: &Job, timestamps: Option<&wgp
     if let Some(meter) = &job.meter {
         meter.record(enc);
     }
+    if let Some(growth) = &job.growth {
+        growth.record(enc);
+    }
+}
+
+impl Growth {
+    fn record(&self, enc: &mut wgpu::CommandEncoder) {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("grow"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn grow_pipeline(d: &wgpu::Device) -> wgpu::RenderPipeline {
+    let shader = d.create_shader_module(wgpu::include_wgsl!("rays_blit.wgsl"));
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("grow"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_all"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_copy"),
+            compilation_options: Default::default(),
+            targets: &[Some(COLOR.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn play(pass: &mut wgpu::RenderPass<'_>, draws: &[Draw], textures: u32) {

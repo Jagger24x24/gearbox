@@ -36,22 +36,29 @@ impl Eye {
 pub struct Corners {
     uniform: wgpu::Buffer,
     steps: [wgpu::RenderPipeline; 4],
+    /// Only takes the depth along, as if all light reached every corner.
+    open: wgpu::RenderPipeline,
 }
 
 /// The pictures of one size.
 pub struct CornerTargets {
     binds: [wgpu::BindGroup; 4],
+    open_bind: wgpu::BindGroup,
     targets: [wgpu::TextureView; 4],
 }
 
 #[derive(Clone)]
 pub struct CornersJob {
-    steps: [(wgpu::RenderPipeline, wgpu::BindGroup, wgpu::TextureView); 4],
+    steps: Vec<(wgpu::RenderPipeline, wgpu::BindGroup, wgpu::TextureView)>,
 }
 
 impl Corners {
-    pub fn new(d: &wgpu::Device) -> Self {
-        let shader = d.create_shader_module(wgpu::include_wgsl!("corners.wgsl"));
+    /// For depths with so many samples in each pixel.
+    pub fn new(d: &wgpu::Device, samples: u32) -> Self {
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("corners"),
+            source: wgpu::ShaderSource::Wgsl(shader_source(samples).into()),
+        });
         let step = |entry, format: wgpu::TextureFormat| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
@@ -88,6 +95,7 @@ impl Corners {
                 step("fs_blur_across", LIGHT),
                 step("fs_blur_down", LIGHT),
             ],
+            open: step("fs_open", LIGHT),
         }
     }
 
@@ -99,30 +107,33 @@ impl Corners {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
-        let bind = |step: usize, entries: &[wgpu::BindGroupEntry<'_>]| {
+        let bind = |step: &wgpu::RenderPipeline, entries: &[wgpu::BindGroupEntry<'_>]| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("corners"),
-                layout: &self.steps[step].get_bind_group_layout(0),
+                layout: &step.get_bind_group_layout(0),
                 entries,
             })
         };
         let binds = [
-            bind(0, &[eye.clone(), read(1, depth)]),
-            bind(1, &[eye, read(2, &targets[0])]),
-            bind(2, &[read(2, &targets[1])]),
-            bind(3, &[read(2, &targets[2])]),
+            bind(&self.steps[0], &[eye.clone(), read(1, depth)]),
+            bind(&self.steps[1], &[eye, read(2, &targets[0])]),
+            bind(&self.steps[2], &[read(2, &targets[1])]),
+            bind(&self.steps[3], &[read(2, &targets[2])]),
         ];
-        CornerTargets { binds, targets }
+        let open_bind = bind(&self.open, &[read(2, &targets[0])]);
+        CornerTargets { binds, open_bind, targets }
     }
 
-    /// Find the corners of a picture. `view_proj` has the eye at the origin.
-    pub fn job(&self, q: &wgpu::Queue, targets: &CornerTargets, view_proj: Mat4) -> CornersJob {
+    /// Find the corners of a picture, or only its depth unless it `shades` them. `view_proj` has the eye at
+    /// the origin.
+    pub fn job(&self, q: &wgpu::Queue, targets: &CornerTargets, view_proj: Mat4, shades: bool) -> CornersJob {
         q.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&Eye::new(view_proj)));
-        CornersJob {
-            steps: std::array::from_fn(|i| {
-                (self.steps[i].clone(), targets.binds[i].clone(), targets.targets[i].clone())
-            }),
+        let step = |i: usize| (self.steps[i].clone(), targets.binds[i].clone(), targets.targets[i].clone());
+        if shades {
+            return CornersJob { steps: (0..4).map(step).collect() };
         }
+        let open = (self.open.clone(), targets.open_bind.clone(), targets.targets[3].clone());
+        CornersJob { steps: vec![step(0), open] }
     }
 }
 
@@ -161,6 +172,16 @@ impl CornersJob {
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+}
+
+/// The shader for depths with so many samples in each pixel.
+fn shader_source(samples: u32) -> String {
+    let source = include_str!("corners.wgsl");
+    if samples > 1 {
+        source.into()
+    } else {
+        source.replace("texture_depth_multisampled_2d", "texture_depth_2d")
     }
 }
 

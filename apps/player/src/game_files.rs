@@ -1,30 +1,39 @@
-//! Lists the player's tracks and replays for the browsers of the game's own menus.
+//! Lists the player's tracks and replays for the browsers of the game's own menus, and the tracks that
+//! come with the game.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use anyhow::{Context, Result};
 use gearbox_gbx::Replay;
 use gearbox_gbx::map::MapHeader;
 use gearbox_menus::{Answer, Content, Folder};
 use gearbox_packs::install::Game as Install;
+use gearbox_packs::packs::PackSet;
 use gearbox_platform::fs;
 use gearbox_platform::time::SystemTime;
 use gearbox_world::paths::{collect_files, file_stem, map_stem};
 use serde_json::{Value, json};
 
+use crate::campaign_page::Source;
 use crate::maps;
 
 const FOUND: i32 = 200;
 /// How deep folders are searched for a list without folders.
 const DEPTH: u32 = 6;
+/// Where the packs keep tracks.
+const PACKED: &str = "Maps\\";
+/// The tracks of the season and those for learning, in there.
+const CAMPAIGNS: [&str; 2] = ["Campaigns\\CurrentQuarterly\\", "Campaigns\\Learn\\"];
 
 #[derive(Clone)]
 pub struct GameFiles {
     tracks: Arc<[PathBuf]>,
     replays: Arc<[PathBuf]>,
+    packs: Option<Arc<PackSet>>,
     /// The files of the tracks that were listed, by their ids. Their pictures are in them.
-    listed: Arc<Mutex<HashMap<String, PathBuf>>>,
+    listed: Arc<Mutex<HashMap<String, Source>>>,
 }
 
 struct File {
@@ -36,11 +45,12 @@ struct File {
 }
 
 impl GameFiles {
-    pub fn new(install: &Install) -> Self {
+    pub fn new(install: &Install, packs: Arc<PackSet>) -> Self {
         let folders = |content: maps::Content| content.folders(install).into();
         Self {
             tracks: folders(maps::Content::Tracks),
             replays: folders(maps::Content::Replays),
+            packs: Some(packs),
             listed: Arc::default(),
         }
     }
@@ -52,15 +62,38 @@ impl GameFiles {
         }
     }
 
-    /// The file that the menus know by its path in the game's folder.
+    /// The file that the menus know by its path in the game's folder, or in the packs of the game.
     pub fn find(&self, content: Content, path: &str) -> Option<PathBuf> {
-        let path = path.replace('\\', "/");
-        self.roots(content).iter().map(|root| root.join(&path)).find(|file| fs::is_file(file))
+        let inside = path.replace('\\', "/");
+        let own = self.roots(content).iter().map(|root| root.join(&inside)).find(|file| fs::is_file(file));
+        own.or_else(|| self.unpacked(&path.replace('/', "\\")))
     }
 
-    /// The file of a track that a browser listed.
-    pub fn track(&self, uid: &str) -> Option<PathBuf> {
-        self.listed.lock().unwrap_or_else(PoisonError::into_inner).get(uid).cloned()
+    /// The file of a track of the game's campaigns.
+    fn unpacked(&self, path: &str) -> Option<PathBuf> {
+        CAMPAIGNS.iter().find(|folder| path.starts_with(**folder))?;
+        Source::Packed(format!("{PACKED}{path}")).file(self.packs.as_deref()).ok()
+    }
+
+    /// Read a track that was listed.
+    pub fn read_track(&self, uid: &str) -> Result<Vec<u8>> {
+        let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        let track = listed.get(uid).cloned().context("no such track was listed")?;
+        drop(listed);
+        track.read(self.packs.as_deref())
+    }
+
+    /// The tracks of the campaigns that come with the game, as a JSON list. This takes a moment.
+    pub fn campaign_tracks(&self) -> String {
+        let is_track =
+            |path: &String| CAMPAIGNS.iter().any(|folder| path.starts_with(&format!("{PACKED}{folder}")));
+        let packs = self.packs.iter().flat_map(|packs| packs.paths());
+        let describe = |path: String| {
+            let track = Source::Packed(path.clone());
+            let bytes = track.read(self.packs.as_deref()).ok()?;
+            self.describe_track(&bytes, track, path.strip_prefix(PACKED)?, "")
+        };
+        Value::from_iter(packs.filter(is_track).filter_map(describe)).to_string()
     }
 
     /// Read what is in a folder. This takes a while when there is a lot.
@@ -112,13 +145,17 @@ impl GameFiles {
             let uid = Replay::parse(&bytes).ok()?.map_uid?;
             return Some(json!({ "uid": uid, "name": file.name, "file": path }));
         }
-        let header = MapHeader::read(&bytes).ok()?;
+        self.describe_track(&bytes, Source::File(file.path.clone()), &path, &file.name)
+    }
+
+    fn describe_track(&self, bytes: &[u8], source: Source, path: &str, name: &str) -> Option<Value> {
+        let header = MapHeader::read(bytes).ok()?;
         let uid = header.uid?;
         let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
-        listed.insert(uid.clone(), file.path.clone());
+        listed.insert(uid.clone(), source);
         Some(json!({
             "uid": uid,
-            "name": header.name.unwrap_or_else(|| file.name.clone()),
+            "name": header.name.unwrap_or_else(|| name.into()),
             "file": path,
             "kind": header.map_type,
             "author": header.author_login,
@@ -156,8 +193,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gearbox-game-files-{}", std::process::id()));
         fs::create_dir_all(root.join("Mine/Deep")).unwrap();
         fs::create_dir_all(root.join("mine too")).unwrap();
-        let files =
-            GameFiles { tracks: [root.clone()].into(), replays: Arc::new([]), listed: Arc::default() };
+        let files = GameFiles {
+            tracks: [root.clone()].into(),
+            replays: Arc::new([]),
+            packs: None,
+            listed: Arc::default(),
+        };
         let list = |path: &str| {
             let folder = Folder {
                 content: Content::Tracks,

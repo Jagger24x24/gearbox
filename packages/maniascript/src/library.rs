@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -72,7 +73,7 @@ fn text_function(name: &str) -> Option<Entry> {
         "Trim" => |_, a| Ok(text(a, 0)?.trim().into()),
         "ToLowerCase" => |_, a| Ok(text(a, 0)?.to_lowercase().into()),
         "ToUpperCase" => |_, a| Ok(text(a, 0)?.to_uppercase().into()),
-        "GetTranslatedText" => |_, a| Ok(Value::Text(text(a, 0)?)),
+        "GetTranslatedText" => |_, a| Ok(translated(&text(a, 0)?).into()),
         "StripFormatting" => |_, a| Ok(without_format(&text(a, 0)?).into()),
         "CloseStyleTags" => |_, a| Ok(Value::Text(text(a, 0)?)),
         "Split" => |_, a| {
@@ -212,8 +213,19 @@ pub fn without_format(text: &str) -> String {
     plain
 }
 
-/// The text itself, without the hint for translators before it, like `|Page|Text`.
+/// What players read in place of the texts in the scripts.
+static WORDS: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+/// Show these words for the texts in the scripts from now on. Only the first ones count.
+pub fn translate_with(words: HashMap<String, String>) {
+    _ = WORDS.set(words);
+}
+
+/// The words for a text. Without any it is the text itself, without the hint for translators before it,
+/// like `|Page|Text`.
 pub fn translated(text: &str) -> &str {
+    // Some translations keep the hint.
+    let text = WORDS.get().and_then(|words| words.get(text)).map_or(text, String::as_str);
     let hinted = text.strip_prefix('|').and_then(|rest| rest.split_once('|'));
     hinted.map_or(text, |(_, after)| after)
 }

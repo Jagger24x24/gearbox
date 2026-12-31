@@ -349,6 +349,8 @@ pub enum Art {
     Spinner,
     Key(Key),
     Pad(Device, Button),
+    /// The left stick of a controller.
+    Stick(Device),
     PlayerCard,
     Profile,
     RecordsOpen,
@@ -660,6 +662,7 @@ impl Art {
             | Self::LoadScreen
             | Self::TrackOfTheDay(_)
             | Self::Pad(..)
+            | Self::Stick(_)
             | Self::PlayerFlag
             | Self::PodiumFlag
             | Self::CardFlag => return None,
@@ -925,6 +928,8 @@ fn add_buttons(hud: &mut Hud, packs: &PackSet) -> Result<()> {
             let picture = Texture::decode(&file, archive.read(&file)?)?;
             hud.add_art(Art::Pad(device, button), &picture)?;
         }
+        let file = icons::stick_file(device);
+        hud.add_art(Art::Stick(device), &Texture::decode(&file, archive.read(&file)?)?)?;
     }
     Ok(())
 }

@@ -97,6 +97,12 @@ fn fs_corners(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(clamp(1.0 - hidden, 0.0, 1.0), depth, 0.0, 0.0);
 }
 
+// All of the light, with the depth.
+@fragment
+fn fs_open(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, textureLoad(seen, vec2<i32>(at.xy), 0).r, 0.0, 0.0);
+}
+
 fn blurred(at: vec2<f32>, way: vec2<i32>) -> vec2<f32> {
     let pixel = vec2<i32>(at);
     let last = vec2<i32>(textureDimensions(seen)) - 1;

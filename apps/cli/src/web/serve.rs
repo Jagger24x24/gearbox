@@ -35,6 +35,7 @@ const OPENPLANET_FOLDERS: [&str; 3] = ["Fonts", "Plugins", "Scripts"];
 const OPENPLANET_FILES: [&str; 2] = ["OpenplanetCore.json", "OpenplanetNext.json"];
 /// Deeper folders are left out.
 const DEEPEST: u32 = 8;
+const DOWNLOADS_DEPTH: u32 = 3;
 const LONGEST_LINE: u64 = 8 << 10;
 const MOST_HEADERS: usize = 100;
 
@@ -104,9 +105,7 @@ pub fn serve(game: &Game, page: PathBuf, assets: PathBuf, port: u16) -> Result<(
         page,
         assets,
         folders: folders(game),
-        files: install::openplanet_dirs(game).map_or_else(Vec::new, |(user, _)| {
-            OPENPLANET_FILES.map(|name| (user.join(name), format!("{OPENPLANET_USER}/{name}"))).into()
-        }),
+        files: openplanet_files(game),
         downloads: gearbox_platform::dirs::download_dir(),
         shared: Mutex::default(),
         relay: Relay::open(),
@@ -124,6 +123,30 @@ pub fn serve(game: &Game, page: PathBuf, assets: PathBuf, port: u16) -> Result<(
         }
     });
     Ok(())
+}
+
+/// Everything that a player elsewhere needs: the files and folders here, and where it sees them.
+pub fn shared_files(game: &Game, assets: PathBuf) -> Vec<(PathBuf, String)> {
+    let maps =
+        gearbox_platform::dirs::download_dir().map_or_else(Vec::new, |folder| downloaded_maps(&folder));
+    let own = folders(game).into_iter().chain(openplanet_files(game)).chain(maps);
+    [(assets, PACKS.into())].into_iter().chain(own).collect()
+}
+
+fn downloaded_maps(folder: &Path) -> Vec<(PathBuf, String)> {
+    let (mut shared, mut listed) = Default::default();
+    add_files(folder, DOWNLOADS, DOWNLOADS_DEPTH, &is_map, &mut shared, &mut listed);
+    shared.files.into_iter().zip(listed.into_iter().map(|file| file.path)).collect()
+}
+
+fn is_map(name: &str) -> bool {
+    name.to_lowercase().ends_with(".map.gbx")
+}
+
+fn openplanet_files(game: &Game) -> Vec<(PathBuf, String)> {
+    install::openplanet_dirs(game).map_or_else(Vec::new, |(user, _)| {
+        OPENPLANET_FILES.map(|name| (user.join(name), format!("{OPENPLANET_USER}/{name}"))).into()
+    })
 }
 
 fn folders(game: &Game) -> Vec<(PathBuf, String)> {
@@ -221,8 +244,7 @@ impl Server {
             listed.extend(listed_file(file, seen_as.clone(), &mut shared));
         }
         if let Some(downloads) = &self.downloads {
-            let is_map = |name: &str| name.to_lowercase().ends_with(".map.gbx");
-            add_files(downloads, DOWNLOADS, 3, &is_map, &mut shared, &mut listed);
+            add_files(downloads, DOWNLOADS, DOWNLOADS_DEPTH, &is_map, &mut shared, &mut listed);
         }
         serde_json::to_vec(&listed).unwrap_or_default()
     }

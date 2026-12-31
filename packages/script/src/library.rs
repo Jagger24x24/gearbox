@@ -45,6 +45,8 @@ pub fn field(object: &Value, name: &str) -> Result<Value> {
             Some(place) => Ok(part_value(*kind, vector[place])),
             None => bail!("a vector has no {name}"),
         },
+        // Openplanet counts letters with a sign, so scripts may go below zero.
+        Value::Text(_) if name == "Length" => Ok(Value::int(length(object)? as i64)),
         _ if name == "Length" => Ok(Value::uint(length(object)? as u64)),
         _ => bail!("{} has no {name}", object.type_name()),
     }

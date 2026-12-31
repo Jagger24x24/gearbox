@@ -55,12 +55,61 @@ struct Loaded {
 
 struct Playing {
     address: String,
-    frames: Option<Receiver<Result<Vec<Frame>>>>,
+    /// The pictures, until the video starts.
+    reel: Option<Reel>,
     video: Option<Video>,
     shown: Option<Shown>,
 }
 
+/// Videos that are read before a page shows them, by their addresses.
+#[derive(Default)]
+pub struct Reels {
+    waiting: HashMap<String, Reel>,
+    /// How long those are that were read, in seconds.
+    lengths: HashMap<String, f32>,
+}
+
+enum Reel {
+    Coming(Receiver<Result<Vec<Frame>>>),
+    Here(Result<Vec<Frame>>),
+}
+
+impl Reels {
+    pub fn prepare(&mut self, packs: &Arc<PackSet>, address: &str) {
+        if !self.lengths.contains_key(address) && !self.waiting.contains_key(address) {
+            self.waiting.insert(address.into(), Reel::Coming(read_aside(packs, address, None)));
+        }
+    }
+
+    /// Wait until the video was read, and return how long it is in seconds.
+    pub fn length(&mut self, packs: &Arc<PackSet>, address: &str) -> Option<f32> {
+        if let Some(&length) = self.lengths.get(address) {
+            return Some(length);
+        }
+        self.prepare(packs, address);
+        let Reel::Coming(coming) = self.waiting.remove(address)? else { return None };
+        let frames = coming.recv().unwrap_or_else(|_| bail!("the reader has stopped"));
+        let length = frames.as_ref().ok().and_then(|frames| Some(webm::length(frames)?.as_secs_f32()));
+        self.lengths.extend(length.map(|length| (address.to_owned(), length)));
+        self.waiting.insert(address.into(), Reel::Here(frames));
+        length
+    }
+
+    /// Forget the pictures that no page has shown.
+    pub fn clear(&mut self) {
+        self.waiting.clear();
+    }
+}
+
+fn read_aside(packs: &Arc<PackSet>, address: &str, home: Option<PathBuf>) -> Receiver<Result<Vec<Frame>>> {
+    let (sender, frames) = channel();
+    let (packs, address) = (packs.clone(), address.to_owned());
+    thread::spawn(move || _ = sender.send(read_video(&packs, &address, home)));
+    frames
+}
+
 pub struct Painter {
+    reels: Rc<RefCell<Reels>>,
     packs: Arc<PackSet>,
     files: GameFiles,
     /// Whether the graphics card reads compressed pictures.
@@ -79,6 +128,7 @@ impl Painter {
     pub fn new(packs: Arc<PackSet>, files: GameFiles, compressed: bool, home_video: Option<PathBuf>) -> Self {
         let (sender, loaded) = channel();
         Self {
+            reels: Rc::default(),
             packs,
             files,
             compressed,
@@ -90,6 +140,10 @@ impl Painter {
             sender,
             wanted: Vec::new(),
         }
+    }
+
+    pub fn reels(&self) -> Rc<RefCell<Reels>> {
+        self.reels.clone()
     }
 
     pub fn coming(&self) -> Coming {
@@ -243,17 +297,25 @@ impl Painter {
     }
 
     fn open_video(&self, address: String) -> Playing {
-        let (sender, frames) = channel();
-        let (packs, home, asked) = (self.packs.clone(), self.home_video.clone(), address.clone());
-        thread::spawn(move || _ = sender.send(read_video(&packs, &asked, home)));
-        Playing { address, frames: Some(frames), video: None, shown: None }
+        let reel = self.reels.borrow_mut().waiting.remove(&address);
+        let reel =
+            reel.unwrap_or_else(|| Reel::Coming(read_aside(&self.packs, &address, self.home_video.clone())));
+        Playing { address, reel: Some(reel), video: None, shown: None }
     }
 }
 
 impl Playing {
     fn follow(&mut self, gpu: &Gpu, hud: &mut Hud, seconds: f32) {
-        if let Some(answer) = self.frames.as_ref().and_then(|frames| frames.try_recv().ok()) {
-            self.frames = None;
+        let answer = match self.reel.take() {
+            Some(Reel::Here(frames)) => Some(frames),
+            Some(Reel::Coming(coming)) => {
+                let answer = coming.try_recv().ok();
+                self.reel = answer.is_none().then_some(Reel::Coming(coming));
+                answer
+            }
+            None => None,
+        };
+        if let Some(answer) = answer {
             match answer {
                 Ok(frames) => self.video = Some(Video::start(frames)),
                 Err(error) => gearbox_platform::log!("menu video {}: {error:#}", self.address),
@@ -329,7 +391,7 @@ fn draw_line(hud: &mut Hud, line: &Line) {
         let place = [line.place[0] + pen * cosine, line.place[1] - pen * sine];
         if line.has_shadow || first.has_shadow {
             let away = SHADOW * line.size;
-            let shadow = Style { color: [0, 0, 0, style.color[3] / 2], ..style };
+            let shadow = Style { color: [0, 0, 0, style.color[3]], ..style };
             hud.turned_text(&text, [place[0] + away, place[1] - away], line.rotation, shadow);
         }
         hud.turned_text(&text, place, line.rotation, style);
@@ -369,7 +431,7 @@ fn read_picture(packs: &PackSet, own: &GameFiles, address: &str, compressed: boo
 
 /// The picture in the file of one of the player's tracks.
 fn track_picture(own: &GameFiles, uid: &str) -> Result<TexData> {
-    let file = gearbox_platform::fs::read(own.track(uid).context("no such track was listed")?)?;
+    let file = own.read_track(uid)?;
     let picture = MapHeader::read(&file)?.thumbnail.context("the track has no picture")?;
     let picture = Texture::decode("thumbnail", picture)?.rgba8()?;
     // Tracks keep their pictures upside down.

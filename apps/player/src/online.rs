@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::{fs, thread};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Error, Result, bail, ensure};
 use gearbox_engine::Controls;
 use gearbox_engine::vehicle::effects::ActiveEffects;
 use gearbox_gbx::inputs::TickInput;
@@ -17,13 +17,15 @@ use gearbox_lan::inputs::{Press, Tick};
 use gearbox_lan::search;
 use gearbox_lan::server::Server;
 use gearbox_packs::install;
+use gearbox_platform::own_server;
 use gearbox_render::frame::Frame;
 use glam::{Mat3, Mat4, Vec3};
+use serde_json::Value;
 
 use crate::best::{RESPAWN_ACTION, WHEEL_STEER};
 use crate::race::Race;
 
-pub use crate::rivals::{Found, Guests, News, Rank, Rival};
+pub use crate::rivals::{Found, Guests, News, Rank, Rival, Room};
 
 pub const IS_POSSIBLE: bool = true;
 
@@ -42,6 +44,8 @@ const JUMP: f32 = 8.0;
 const SAME_LINE_MS: u32 = 60;
 /// The game's servers count themselves as a player with this number.
 const SERVER: u8 = 0;
+/// What the player's own server answers if all is well.
+const FOUND: u16 = 200;
 
 /// The servers that a search finds.
 pub struct Search(Receiver<Result<Vec<Found>>>);
@@ -71,6 +75,7 @@ impl Search {
 #[derive(Default)]
 struct Other {
     name: Option<String>,
+    club_tag: String,
     best_ms: Option<u32>,
     sightings: VecDeque<Sighting>,
     /// How often the car was put at the start, and what it passed since then.
@@ -98,6 +103,18 @@ pub fn check_host(guests: Guests) -> Result<()> {
         folder.display()
     );
     Ok(())
+}
+
+/// Ask the player's own server for the way into one of its rooms. This waits for the answer.
+pub fn ask_room(room: &str) -> Result<Room> {
+    let answer = own_server::ask(&format!("/gearbox/rooms/{room}"), Some("")).map_err(Error::msg)?;
+    let (FOUND, content) = answer else { bail!("{}", String::from_utf8_lossy(&answer.1)) };
+    let way: Value = serde_json::from_slice(&content)?;
+    let (Some(port), Some(ticket)) = (way["port"].as_u64(), way["ticket"].as_str()) else {
+        bail!("the server answered something unknown")
+    };
+    let host = own_server::host().map_err(Error::msg)?;
+    Ok(Room { address: format!("{host}:{port}"), ticket: ticket.into() })
 }
 
 /// A server of this player's.
@@ -143,6 +160,12 @@ impl Online {
     /// Join in the background.
     pub fn join(address: &str, name: &str, packs: &Path) -> Result<Self> {
         let client = Client::join(address.to_string(), name.to_string(), packs.to_path_buf());
+        Ok(Self::with(client, None))
+    }
+
+    /// Come into a room in the background.
+    pub fn join_room(room: Room, name: &str, packs: &Path) -> Result<Self> {
+        let client = Client::join_room(room.address, name.to_string(), room.ticket, packs.to_path_buf());
         Ok(Self::with(client, None))
     }
 
@@ -212,6 +235,7 @@ impl Online {
                 Event::Player(player) => {
                     self.others.entry(player.number).or_default().name = Some(player.name);
                 }
+                Event::ClubTag { player, tag } => self.others.entry(player).or_default().club_tag = tag,
                 Event::Start(start) => {
                     (self.start, self.starts_now) = (Some(start), true);
                     (self.is_corrected, self.wants_restart, self.restart_at) = (false, false, None);
@@ -352,6 +376,7 @@ impl Online {
             Some(gearbox_menus::Rival {
                 number,
                 name: other.name.clone()?,
+                club_tag: other.club_tag.clone(),
                 best: other.best_ms.map(|time| time as i32),
                 times: other.times.iter().map(|&time| time as i32).collect(),
                 race_length,

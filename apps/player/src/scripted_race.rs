@@ -149,6 +149,7 @@ fn drivers(first: Driver, players: usize) -> Vec<Driver> {
     let guest = |number: usize| Driver {
         name: format!("Player {number}"),
         account: format!("00000000-0000-0000-0000-{number:012}"),
+        club_tag: String::new(),
         zone: first.zone.clone(),
     };
     let guests: Vec<Driver> = (2..=players).map(guest).collect();
@@ -465,12 +466,16 @@ impl ScriptedRace {
             }
             Order::Download { address, task } => {
                 let (install, known) = (self.install.clone(), world.known_skins());
-                let (compressed, start) =
-                    (world.uses_compressed_textures(), world.driver().race.start_frame());
+                let compressed = world.uses_compressed_textures();
+                let race = &world.driver().race;
+                let (start, session) = (race.start_frame(), race.start_session());
                 let answer = Pending::start(move || {
                     let (status, file) = internet::read(&address).map_err(anyhow::Error::msg)?;
                     anyhow::ensure!(status == 200, "the server answered with status {status}");
-                    let run = Best::from_ghost(&file, start, &install)?;
+                    let run = match file.starts_with(b"GBX") {
+                        true => Best::from_ghost(&file, start, &install)?,
+                        false => Best::from_server(&file, &session)?,
+                    };
                     let car = world::load_skin(&run, &known, &install, compressed);
                     Ok((run, car))
                 });

@@ -118,6 +118,12 @@ pub fn button_file(button: Button, device: Device) -> Option<String> {
     Some(format!("Media/Manialinks/Common/PadButtons/{folder}/{name}.dds"))
 }
 
+/// The picture of the left stick in the game's archive.
+pub fn stick_file(device: Device) -> String {
+    let folder = if device == Device::PlayStation { "PS4" } else { "XB1" };
+    format!("Media/Manialinks/Common/PadButtons/{folder}/LStick.dds")
+}
+
 /// What to draw for a key or button.
 enum Shape {
     Picture(Art),
@@ -198,6 +204,11 @@ pub fn draw(
         }
     }
     width
+}
+
+/// Draw the left stick of a controller around its middle.
+pub fn draw_stick(hud: &mut Hud, device: Device, [x, y]: [f32; 2], size: f32) {
+    hud.picture(Art::Stick(device), [x - size / 2.0, y, size, size], WHITE);
 }
 
 /// A line of text with keys and buttons in it.

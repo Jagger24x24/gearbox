@@ -77,6 +77,8 @@ pub struct Track {
 pub struct Driver {
     pub name: String,
     pub account: String,
+    /// The tag of a club that they wear, or nothing.
+    pub club_tag: String,
     pub zone: String,
 }
 
@@ -115,6 +117,8 @@ pub struct Rival {
     /// What the server calls them.
     pub number: u8,
     pub name: String,
+    /// The tag of a club that they wear, or nothing.
+    pub club_tag: String,
     /// Their best time, if they have one.
     pub best: Option<i32>,
     /// What they have passed in this race, and when.
@@ -550,7 +554,6 @@ fn fill_managers(world: &mut World, own_server: Option<&Server>) {
             ("ServerShutdownRequested", Value::Bool(false)),
             ("MatchEndRequested", Value::Bool(false)),
             ("ServerModeName", "".into()),
-            ("NextMapIndex", Value::Integer(0)),
             ("Scores_SortCriteria", Value::enumeration("ESmScoreSortOrder::BestRace")),
             ("ClientManiaAppUrl", "".into()),
             ("ClientUserPersistentKeys", "".into()),
@@ -633,7 +636,7 @@ impl Player {
                 ("IsFakeUser", Value::Bool(false)),
                 ("IsFirstPartyDisplayName", Value::Bool(false)),
                 ("Language", "en".into()),
-                ("ClubTag", "".into()),
+                ("ClubTag", driver.club_tag.as_str().into()),
                 ("ClubLink", "".into()),
                 ("Color", Value::Vec3([1.; 3])),
                 ("Echelon", Value::enumeration("EEchelon::None")),
@@ -1107,7 +1110,7 @@ fn call_files(world: &mut World, name: &str, arguments: &[Value]) -> Option<Valu
             }
             let source = source(world, ghost.as_ref());
             order(world, Order::Record { source });
-            world.tell_app("RecordUpdated", 0, &[]);
+            world.tell_app("RecordUpdated", 0, &[("Ghost", ghost.unwrap_or(Value::Null))]);
             done(world, "CTaskResult", true, "Value", Value::Null)
         }
         // How many laps somebody drove on a track is only known to the services.
@@ -1210,7 +1213,12 @@ impl World {
 
     fn add_rival(&mut self, rival: &Rival) {
         let account = format!("00000000-0000-0000-0001-{:012}", rival.number);
-        let driver = Driver { name: rival.name.clone(), account, zone: "World".into() };
+        let driver = Driver {
+            name: rival.name.clone(),
+            account,
+            club_tag: rival.club_tag.clone(),
+            zone: "World".into(),
+        };
         let Some(seat) = self.playground.as_ref().map(|playground| playground.players.len()) else { return };
         let mut player = Player::new(self, seat, &driver);
         self.set_field(player.score, "BestRaceTimes", times(rival.best.as_slice()));
@@ -1431,9 +1439,13 @@ impl World {
     pub fn confirm_record(&mut self) {
         let now = self.now;
         let Some(playground) = &mut self.playground else { return };
-        if playground.kept_at.take_if(|time| *time <= now).is_some() {
-            self.tell_app("RecordUpdated", 0, &[]);
+        if playground.kept_at.take_if(|time| *time <= now).is_none() {
+            return;
         }
+        // Scripts only look at the rankings again if the message has the run.
+        let run = playground.record.as_ref().map(|record| times(&record.times));
+        let ghost = run.map_or(Value::Null, |run| ghost(self, "", run));
+        self.tell_app("RecordUpdated", 0, &[("Ghost", ghost)]);
     }
 
     /// A driver wants back to the last checkpoint, or to give up the run. The rules only say what may be

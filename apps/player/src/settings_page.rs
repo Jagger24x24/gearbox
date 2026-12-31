@@ -63,7 +63,35 @@ impl Tab {
                     "Synchronize the frame rate of the game with the refresh rate of the monitor",
                     |settings| &mut settings.vertical_sync,
                 ),
+                slider(
+                    "Frame rate limit",
+                    "The most pictures in a second. Fewer keep the device cool. 0 is no limit",
+                    Slider {
+                        value: |settings| &mut settings.frame_limit,
+                        range: Settings::FRAME_LIMITS,
+                        step: Settings::FRAME_LIMIT_STEP,
+                        decimals: 0,
+                    },
+                ),
                 section("Advanced"),
+                slider(
+                    "Render resolution",
+                    "The percentage of the screen's resolution that the race is drawn in. Lower is faster",
+                    Slider {
+                        value: |settings| &mut settings.resolution,
+                        range: Settings::RESOLUTIONS,
+                        step: Settings::RESOLUTION_STEP,
+                        decimals: 0,
+                    },
+                ),
+                check("Antialiasing", "Smooth the edges of everything", |settings| {
+                    &mut settings.smooth_edges
+                }),
+                check("Ambient occlusion", "Darken corners that little light reaches", |settings| {
+                    &mut settings.corner_shading
+                }),
+                check("Plants", "Grass and bushes around the track", |settings| &mut settings.plants),
+                check("Clouds", "Clouds in the sky", |settings| &mut settings.clouds),
                 check("Shadows", "Shadows of the track and the car", |settings| &mut settings.shadows),
                 check(
                     RAY_TRACING,

@@ -35,6 +35,11 @@ pub enum Event {
     /// A track to load. [`Client::loaded`] tells when that is done.
     Map(Vec<u8>),
     Player(Player),
+    /// Which club tag a player wears, told before who they are.
+    ClubTag {
+        player: u8,
+        tag: String,
+    },
     /// Our race starts at this time of the server's clock.
     Start(u32),
     Cars(Vec<Sighting>),
@@ -68,10 +73,26 @@ impl Client {
         Self::join_with(address, name, START_PATIENCE, move || Secret::of_game(&packs))
     }
 
+    /// Join a room that knows the player by this account.
+    pub fn join_room(address: String, name: String, account: String, packs: PathBuf) -> Self {
+        Self::enter(address, name, account, Duration::ZERO, any_address, move || Secret::of_game(&packs))
+    }
+
     pub(crate) fn join_with(
         address: String,
         name: String,
         patience: Duration,
+        secret: impl FnOnce() -> Result<Secret> + Send + 'static,
+    ) -> Self {
+        Self::enter(address, name, random_account(), patience, local_address, secret)
+    }
+
+    pub(crate) fn enter(
+        address: String,
+        name: String,
+        account: String,
+        patience: Duration,
+        find: fn(&str) -> Result<SocketAddr>,
         secret: impl FnOnce() -> Result<Secret> + Send + 'static,
     ) -> Self {
         let (commands, orders) = channel();
@@ -80,9 +101,9 @@ impl Client {
         let kept = clock.clone();
         thread::spawn(move || {
             let visit = || -> Result<()> {
-                let server = local_address(&address)?;
+                let server = find(&address)?;
                 let link = connect(server, &secret()?, patience)?;
-                Visit::new(link, name, news.clone(), kept).run(&orders)
+                Visit::new(link, name, account, news.clone(), kept).run(&orders)
             };
             if let Err(error) = visit() {
                 // The player may be gone already.
@@ -125,6 +146,12 @@ fn connect(server: SocketAddr, secret: &Secret, patience: Duration) -> Result<Li
     }
 }
 
+/// Find the address of a room, which can be anywhere: the player's own server told of it.
+fn any_address(address: &str) -> Result<SocketAddr> {
+    let mut found = address.to_socket_addrs().with_context(|| format!("nothing is called {address}"))?;
+    found.find(SocketAddr::is_ipv4).with_context(|| format!("{address} has no address of the older kind"))
+}
+
 /// Find a server's address, which has to be on this network. Online servers are the game's own matter.
 pub fn local_address(address: &str) -> Result<SocketAddr> {
     let address = address.trim();
@@ -144,8 +171,8 @@ pub(crate) fn is_local(address: IpAddr) -> bool {
     }
 }
 
-/// An account for one visit. The server only needs to tell its players apart.
-pub(crate) fn random_account() -> String {
+/// An account for one visit, which nobody guesses. The server only needs to tell its players apart.
+pub fn random_account() -> String {
     let mut random = rand::rng();
     // Sixteen bytes leave four bits of the last letter unused.
     (0..message::ACCOUNT)
@@ -175,11 +202,11 @@ struct Visit {
 }
 
 impl Visit {
-    fn new(link: Link, name: String, news: Sender<Event>, clock: Arc<Mutex<Clock>>) -> Self {
+    fn new(link: Link, name: String, account: String, news: Sender<Event>, clock: Arc<Mutex<Clock>>) -> Self {
         Self {
             link,
             name,
-            account: random_account(),
+            account,
             news,
             clock,
             seat: None,
@@ -298,6 +325,11 @@ impl Visit {
             }
             Form::Cars => self.see_cars(packet)?,
             Form::Standings => self.tell(Event::Standings(message::read_standings(&packet.body))),
+            Form::ClubTag => {
+                if let Some((player, tag)) = message::read_club_tag(&packet.body) {
+                    self.tell(Event::ClubTag { player, tag: tag.into() });
+                }
+            }
             _ => {}
         }
         Ok(())

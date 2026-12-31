@@ -57,6 +57,12 @@ pub struct Map {
     pub intro: Vec<media::CameraFlight>,
     /// The flights of the camera after a match.
     pub podium: Vec<media::CameraFlight>,
+    /// What starts when a car gets somewhere during the race.
+    #[serde(skip)]
+    pub clips: Vec<(media::Clip, media::Trigger)>,
+    /// How finely the places of the clips divide a block.
+    #[serde(skip)]
+    pub cells_per_block: [i32; 3],
     /// The light that the game computed for the map, if it did and its layout is known.
     #[serde(skip)]
     pub lightmap: Option<Lightmap>,
@@ -200,16 +206,16 @@ impl Map {
                 }
                 0x0304_3049 => {
                     let version = r.u32()?;
-                    media::read(r, &mut map.intro)?;
-                    media::read(r, &mut map.podium)?;
-                    for _ in 0..2 {
-                        media::node(r)?;
-                    }
+                    map.intro = media::flights(r)?;
+                    map.podium = media::flights(r)?;
+                    map.clips = media::group(r)?;
+                    // The clips after the race, and in newer versions the one that always plays.
+                    media::group(r)?;
                     if version >= 2 {
-                        media::node(r)?;
+                        media::flights(r)?;
                     }
                     if version >= 1 {
-                        r.skip(12)?;
+                        map.cells_per_block = [r.i32()?, r.i32()?, r.i32()?];
                     }
                 }
                 0x0304_3051 => {

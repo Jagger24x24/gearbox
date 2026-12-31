@@ -1,14 +1,22 @@
 //! Game controllers.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod connected;
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+mod pads;
 
 use gearbox_platform::time::Instant;
 use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+pub use android::listen;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub use connected::listen;
 use gilrs::Button;
+#[cfg(target_arch = "wasm32")]
+pub use pads::Pads;
 
 use crate::controls::{Device, Pad};
 
@@ -76,6 +84,7 @@ pub struct Held {
 }
 
 impl Held {
+    #[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
     pub fn wait(&self) -> Option<Duration> {
         self.next.map(|next| next.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
     }

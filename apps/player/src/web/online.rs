@@ -8,7 +8,7 @@ use gearbox_render::frame::Frame;
 
 use crate::race::Race;
 
-pub use crate::rivals::{Found, Guests, News, Rank, Rival};
+pub use crate::rivals::{Found, Guests, News, Rank, Rival, Room};
 
 pub const IS_POSSIBLE: bool = false;
 
@@ -28,12 +28,20 @@ pub fn check_host(_: Guests) -> Result<()> {
     Ok(())
 }
 
+pub fn ask_room(_: &str) -> Result<Room> {
+    bail!("a browser can't join a room")
+}
+
 /// There is never one.
 pub struct Online(std::convert::Infallible);
 
 impl Online {
     pub fn join(_: &str, _: &str, _: &Path) -> Result<Self> {
         bail!("a browser can't join a server")
+    }
+
+    pub fn join_room(_: Room, _: &str, _: &Path) -> Result<Self> {
+        bail!("a browser can't join a room")
     }
 
     pub fn host(_: &Path, _: &str, _: &Path, _: Guests) -> Result<Self> {

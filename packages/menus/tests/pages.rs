@@ -24,6 +24,7 @@ struct Fake {
     script: String,
     seen: Seen,
     answers: HashMap<u32, Answer>,
+    is_online: bool,
 }
 
 impl Outside for Fake {
@@ -39,6 +40,7 @@ impl Outside for Fake {
                 r#"{"path":"Mine","above":"","folders":["Mine\\Old"],"files":[{"uid":"abc","name":"Ice",
                     "file":"Mine\\Ice.Map.Gbx","authorTime":1000,"medals":[1100,1200,1300]}]}"#
             }
+            Question::Tags(_) => r#"{"ann":"$f00TAG"}"#,
             _ => "",
         };
         self.seen.asked.borrow_mut().push(question);
@@ -55,8 +57,13 @@ impl Outside for Fake {
     fn record(&self, map: &str) -> Option<i32> {
         (map == "abc").then_some(1150)
     }
+    fn campaign_tracks(&self) -> Option<String> {
+        let track =
+            r#"[{"uid":"abc","name":"Ice","file":"Campaigns\\Ice.Map.Gbx","medals":[1100,1200,1300]}]"#;
+        (!self.is_online).then(|| track.into())
+    }
     fn is_online(&self) -> bool {
-        true
+        self.is_online
     }
     fn is_picture_coming(&mut self, _: &str) -> bool {
         false
@@ -87,8 +94,12 @@ impl Outside for Fake {
 
 /// Run a menu for a few pictures.
 fn run(script: &str) -> (Menus, Seen) {
+    run_with(script, true)
+}
+
+fn run_with(script: &str, is_online: bool) -> (Menus, Seen) {
     let seen = Seen::default();
-    let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new() };
+    let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new(), is_online };
     let mut menus = Menus::new(Box::new(fake), Memory::new(Default::default())).unwrap();
     for picture in 1..=10 {
         menus.advance(picture * 16, EDGES);
@@ -102,6 +113,19 @@ fn with_page(page: &str, rest: &str) -> String {
         "main() {{ declare CUILayer Layer = UILayerCreate(); Layer.ManialinkPage = \"\"\"{page}\"\"\"; {rest} \
          while (True) yield; }}"
     )
+}
+
+#[test]
+fn club_tags_are_read_and_worn() {
+    let (_, seen) = run(r#"main() {
+        declare Task = UserMgr.Tag_GetClubTagList(UserMgr.MainUser.Id, ["ann", "ben"]);
+        while (Task.IsProcessing) yield;
+        log("ann " ^ Task.GetClubTag("ann") ^ ", ben " ^ Task.GetClubTag("ben") ^ ".");
+        UserMgr.Tag_SetClubTag(UserMgr.MainUser.Id, "HERE");
+        log(FilterProfanities(UserMgr.MainUser.ClubTag) ^ " " ^ LocalUser.ClubTag);
+    }"#);
+    assert_eq!(*seen.asked.borrow(), [Question::Tags(vec!["ann".into(), "ben".into()])]);
+    assert_eq!(*seen.log.borrow(), ["ann $f00TAG, ben .", "HERE HERE"]);
 }
 
 #[test]
@@ -119,6 +143,43 @@ fn a_hidden_page_starts_when_it_is_seen_and_hears_what_came_before() {
         LayerCustomEvent(Layer, "Hello", []); yield; Layer.IsVisible = True;"#;
     let (_, seen) = run(&with_page(page, rest));
     assert_eq!(*seen.log.borrow(), ["still hidden", "starts", "hears"]);
+}
+
+#[test]
+fn without_an_account_the_first_page_is_told_to_play_offline() {
+    let script = r#"
+        #Struct K_Address { Text Path; }
+        #Struct K_Route { K_Address URL; }
+        main() {
+            declare K_Route Router_CurrentRoute for LocalUser;
+            Router_CurrentRoute.URL.Path = "/press-start";
+            while (True) {
+                yield;
+                foreach (Event in PendingEvents) {
+                    if (Event.Type != CManiaAppEvent::EType::MenuNavigation) continue;
+                    log("" ^ Event.MenuNavAction);
+                    Router_CurrentRoute.URL.Path = "/home";
+                }
+            }
+        }"#;
+    let (menus, seen) = run_with(script, false);
+    assert_eq!(menus.route(), "/home");
+    assert!(seen.log.borrow().iter().all(|line| line.ends_with("Select")));
+    let (menus, seen) = run_with(script, true);
+    assert_eq!(menus.route(), "/press-start");
+    assert!(seen.log.borrow().is_empty());
+}
+
+#[test]
+fn the_games_own_campaign_is_there_without_an_account() {
+    let script = r#"main() {
+        declare Campaign = DataFileMgr.Campaign_Get("Trackmania");
+        if (Campaign == Null) { log("nothing"); return; }
+        declare Map = Campaign.MapGroups[0].MapInfos[0];
+        log(Map.MapUid ^ " " ^ Map.FileName ^ " " ^ Map.TMObjective_GoldTime);
+    }"#;
+    assert_eq!(*run_with(script, false).1.log.borrow(), [r"abc Campaigns\Ice.Map.Gbx 1100"]);
+    assert_eq!(*run_with(script, true).1.log.borrow(), ["nothing"]);
 }
 
 #[test]
@@ -168,7 +229,7 @@ fn race(script: &str) -> (Menus, Seen) {
 
 fn race_with(script: &str, memory: Memory, server: Option<Server>) -> (Menus, Seen) {
     let seen = Seen::default();
-    let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new() };
+    let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new(), is_online: true };
     let mark = |kind| Landmark { kind, group: 0, position: [0.0; 3] };
     let landmarks = [LandmarkKind::Start, LandmarkKind::Checkpoint, LandmarkKind::Finish].map(mark).into();
     let driver = Driver { name: "Player".into(), ..Driver::default() };
@@ -198,7 +259,7 @@ main() {
             if (Event.Type == CSmModeEvent::EType::OnPlayerTriggersWaypoint) {
                 log("crossed "^Event.Player.User.Name^" "^Event.WaypointTime^" "^Event.IsFinish);
             } else if (Event.Type == CSmModeEvent::EType::OnPlayerAdded) {
-                log("came "^Event.Player.User.Name^" "^Event.Player.Score.BestRaceTimes);
+                log("came "^Event.Player.User.ClubTag^" "^Event.Player.User.Name^" "^Event.Player.Score.BestRaceTimes);
             } else if (Event.Type == CSmModeEvent::EType::OnPlayerRemoved) {
                 log("left "^Event.User.Name^" "^Players.count);
             }
@@ -209,6 +270,7 @@ main() {
     let rival = |times: &[i32]| Rival {
         number: 3,
         name: "Guest".into(),
+        club_tag: "TAG".into(),
         best: Some(9000),
         times: times.into(),
         race_length: 2,
@@ -222,7 +284,7 @@ main() {
         race.advance(16 * (picture as i32 + 1), EDGES);
     }
     let expected = [
-        "came Guest [9000]",
+        "came TAG Guest [9000]",
         "crossed Guest 4000 False",
         "crossed Guest 8000 True",
         "crossed Guest 3000 False",
@@ -261,7 +323,8 @@ main() {
 #[test]
 fn menus_behind_a_race_leave_its_variables_alone() {
     let memory = Memory::new(Default::default());
-    let fake = Fake { script: "main() {}".into(), seen: Seen::default(), answers: HashMap::new() };
+    let fake =
+        Fake { script: "main() {}".into(), seen: Seen::default(), answers: HashMap::new(), is_online: true };
     let mut menus = Menus::new(Box::new(fake), memory.clone()).unwrap();
     let (mut race, seen) = race_with(
         r#"#RequireContext CSmMode
@@ -315,6 +378,29 @@ main() {
     let log = seen.log.borrow();
     let last: Vec<i32> = log.last().unwrap().split(' ').map(|time| time.parse().unwrap()).collect();
     assert!(last[0] < last[1], "{last:?}");
+}
+
+#[test]
+fn the_wheel_scrolls_the_frame_under_the_mouse() {
+    let page = r#"<manialink version="3"><frame id="list"><quad pos="0 0" size="20 20" scriptevents="1"/></frame>
+        <script><!--
+        main() {
+            declare List = (Page.GetFirstChild("list") as CMlFrame);
+            List.ScrollMax = <0., 15.>;
+            List.ScrollGrid = <8., 8.>;
+            while (True) { yield; log("" ^ List.ScrollOffset.Y); }
+        }
+    --></script></manialink>"#;
+    let (mut menus, seen) = run(&with_page(page, ""));
+    let scrolled = |menus: &mut Menus, is_up| {
+        menus.scroll(is_up);
+        menus.advance(1000, EDGES);
+        seen.log.borrow().last().unwrap().parse::<f32>().unwrap()
+    };
+    menus.point([-10.0, 10.0]);
+    assert_eq!(scrolled(&mut menus, false), 0.0, "the mouse was elsewhere");
+    menus.point([10.0, -10.0]);
+    assert_eq!([false, false, true].map(|is_up| scrolled(&mut menus, is_up)), [8.0, 15.0, 7.0]);
 }
 
 #[test]

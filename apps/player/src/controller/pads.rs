@@ -1,15 +1,15 @@
-//! The browser's controllers, whose state is read again and again.
+//! Controllers that only tell what is held now, as those of browsers and phones do.
 
 use std::collections::HashMap;
 
 use gearbox_platform::time::Instant;
 use gilrs::Button;
 
-use crate::controller::{BUTTONS, DIRECTIONS, Held, PadEvent, is_squeezed, stick_direction};
+use super::{BUTTONS, DIRECTIONS, Held, PadEvent, is_squeezed, stick_direction};
 use crate::controls::{Device, Pad};
 
-/// The order of the buttons in browsers.
-const ORDER: [Button; 17] = [
+/// The order of the buttons, which browsers have too.
+pub const ORDER: [Button; 17] = [
     Button::South,
     Button::East,
     Button::West,

@@ -18,20 +18,23 @@ use gearbox_packs::font::Font;
 use gearbox_packs::install::{self, Game as Install};
 use gearbox_packs::packs::PackSet;
 use gearbox_platform::time::{Duration, Instant};
-use gearbox_platform::{dirs, fs, internet, sites};
+use gearbox_platform::{dirs, fs, internet, own_server, sites};
 use gearbox_render::renderer::Gpu;
 
 use crate::best;
 use crate::controls::Device;
 use crate::formatted;
 use crate::game_files::GameFiles;
-use crate::hud::{Hud, LINE_EXTRA};
-use crate::menu_painter::{Coming, Painter, face};
+use crate::hud::{BuiltInLetters, Hud, LINE_EXTRA};
+use crate::menu_painter::{self, Coming, Painter, Reels, face};
+use crate::music::Scene;
 use crate::nadeo::Pending;
 use crate::page_input::PageInput;
+use crate::records;
 use crate::scripted_race::{self, Mode, ScriptedRace};
 use crate::settings::Settings;
 use crate::settings_script::{self, Known};
+use crate::texts;
 use crate::theme::Face;
 use crate::world::World;
 
@@ -42,8 +45,10 @@ const STEP: f64 = 1000.0 / 60.0;
 const PATIENCE: Duration = Duration::from_millis(12);
 /// The pages before the first one that shows something.
 const STARTING: [&str; 2] = ["", "/press-start"];
-/// Without a letter in any font, half as wide as high.
-const UNKNOWN_WIDTH: f32 = 0.5;
+/// The page with the warning, the logos and the film.
+const INTRO: &str = "/initialization";
+/// Whether to offer the tracks for learning to the player.
+const LEARN_OFFER: &str = "Trackmania_UserStore_LearnOfferPending";
 
 /// What the menus leave to the player's own pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,16 +109,24 @@ struct Player {
 /// The best time on each track, by its id.
 type Times = Rc<RefCell<HashMap<String, u32>>>;
 
+/// The tag of a club that the player wears, or nothing. The menus find it out, and races show it.
+type ClubTag = Rc<RefCell<String>>;
+
 struct Files {
     packs: Arc<PackSet>,
     fonts: HashMap<Face, Rc<Font>>,
+    built_in_letters: BuiltInLetters,
     questions: Questions,
     game_files: GameFiles,
     coming: Coming,
     player: Player,
     best: Times,
+    club_tag: ClubTag,
     is_online: bool,
+    campaign_tracks: Option<String>,
     can_trace_rays: bool,
+    skips_intro: bool,
+    reels: Rc<RefCell<Reels>>,
 }
 
 impl Outside for Files {
@@ -157,12 +170,33 @@ impl Outside for Files {
         i32::try_from(*self.best.borrow().get(map)?).ok()
     }
 
+    fn campaign_tracks(&self) -> Option<String> {
+        self.campaign_tracks.clone()
+    }
+
     fn is_online(&self) -> bool {
         self.is_online
     }
 
     fn is_picture_coming(&mut self, address: &str) -> bool {
         self.coming.borrow().contains(address)
+    }
+
+    fn skips_intro(&self) -> bool {
+        self.skips_intro
+    }
+
+    fn prepare_video(&mut self, address: &str) {
+        if !self.skips_intro && address.starts_with("file://") {
+            self.reels.borrow_mut().prepare(&self.packs, address);
+        }
+    }
+
+    fn video_seconds(&mut self, address: &str) -> f32 {
+        // A browser doesn't let anybody wait for a file.
+        let is_near = !cfg!(target_arch = "wasm32") && address.starts_with("file://");
+        let length = is_near.then(|| self.reels.borrow_mut().length(&self.packs, address)).flatten();
+        length.unwrap_or(1.0)
     }
 
     fn text_width(&mut self, font: &str, text: &str, size: f32) -> f32 {
@@ -173,7 +207,7 @@ impl Outside for Files {
                 let font = self.fonts.get(face)?;
                 Some(font.glyphs.get(&letter.character)?.advance / font.line_height)
             });
-            found.unwrap_or(UNKNOWN_WIDTH) * letter.stretch * line
+            found.unwrap_or_else(|| self.built_in_letters.width(letter.character)) * letter.stretch * line
         };
         formatted::styled(text, [0; 4]).iter().map(width).sum()
     }
@@ -184,6 +218,14 @@ impl Outside for Files {
 
     fn account(&self) -> String {
         self.player.account.clone()
+    }
+
+    fn club_tag(&self) -> String {
+        self.club_tag.borrow().clone()
+    }
+
+    fn wear_club_tag(&mut self, tag: &str) {
+        *self.club_tag.borrow_mut() = tag.into();
     }
 
     fn zone(&self) -> String {
@@ -208,6 +250,13 @@ enum State {
     Broken,
 }
 
+/// Who plays on Nadeo's servers, or what takes their place.
+enum Services {
+    Account(String),
+    /// The tracks that come with the game.
+    Offline(String),
+}
+
 pub struct GameMenu {
     state: State,
     painter: Painter,
@@ -216,43 +265,69 @@ pub struct GameMenu {
     /// In milliseconds.
     clock: f64,
     route: String,
-    asked_account: Option<Pending<Option<String>>>,
+    asked_account: Option<Pending<Services>>,
+    /// The name and the region that the account was asked for with.
+    asked_as: [String; 2],
     account: Option<String>,
+    campaign_tracks: Option<String>,
     memory: Memory,
     /// The race that the scripts run now.
     pub race: Option<ScriptedRace>,
     best: Times,
+    club_tag: ClubTag,
     /// The name and the region that the scripts were started with.
     player: [String; 2],
     outcomes: Vec<Outcome>,
     known: Known,
+    /// Whether the intro is still to come. It only plays once.
+    plays_intro: bool,
 }
 
 impl GameMenu {
-    pub fn new(install: &Install, packs: Arc<PackSet>, gpu: &Gpu) -> Self {
-        let asked = Pending::start(|| Ok(internet::has_account().then(own_account).flatten()));
-        let game_files = GameFiles::new(install);
+    pub fn new(install: &Install, packs: Arc<PackSet>, gpu: &Gpu, settings: &Settings) -> Self {
+        match texts::read(&packs) {
+            Ok(words) => menus::translate_with(words),
+            Err(error) => gearbox_platform::log!("the texts of the menus stay as they are: {error:#}"),
+        }
+        let game_files = GameFiles::new(install, packs.clone());
+        let asked_as = [settings.name.clone(), settings.region.clone()];
         Self {
             state: State::Waiting,
             painter: Painter::new(packs.clone(), game_files.clone(), gpu.bc, install::menu_video(install)),
-            game_files,
             packs,
             clock: 0.0,
             route: String::new(),
-            asked_account: Some(asked),
+            asked_account: Some(ask_account(&game_files, &asked_as)),
+            asked_as,
             account: None,
+            campaign_tracks: None,
+            game_files,
             memory: Memory::new(kept()),
             race: None,
             best: Rc::new(RefCell::new(best::known_times())),
+            club_tag: ClubTag::default(),
             player: Default::default(),
             outcomes: Vec::new(),
             known: Known::default(),
+            plays_intro: !settings.skip_intro,
         }
     }
 
     /// Whether the menus have a page to show.
     pub fn is_shown(&self) -> bool {
         matches!(self.state, State::Running(_)) && !STARTING.contains(&self.route.as_str())
+    }
+
+    /// What plays while the menus are there.
+    pub fn music(&self) -> Scene {
+        match &self.state {
+            State::Waiting if self.plays_intro => Scene::Silence,
+            State::Running(menus) if self.route == INTRO => {
+                let path = menus.recording().and_then(|address| menu_painter::path_of(&address).ok());
+                path.map_or(Scene::Silence, Scene::Recording)
+            }
+            _ => Scene::Menu,
+        }
     }
 
     pub fn is_broken(&self) -> bool {
@@ -297,8 +372,10 @@ impl GameMenu {
         let start = Instant::now();
         while let State::Running(menus) = &mut self.state {
             menus.advance(self.clock as i32, edges);
-            // Nobody sees how they begin, so that goes faster than it does in the game.
-            if !is_starting || start.elapsed() > PATIENCE || !STARTING.contains(&menus.route().as_str()) {
+            // Nobody sees how they begin, so that goes faster than it does in the game. Answers don't come
+            // any sooner though, and scripts would give up on them.
+            let is_hidden = is_starting && STARTING.contains(&menus.route().as_str());
+            if !is_hidden || menus.is_waiting() || start.elapsed() > PATIENCE {
                 break;
             }
             self.clock += STEP;
@@ -311,22 +388,45 @@ impl GameMenu {
     /// Whether it is known by now whose account it is, if there is one.
     fn knows_account(&mut self) -> bool {
         if let Some(answer) = self.asked_account.as_ref().and_then(Pending::take) {
-            (self.account, self.asked_account) = (answer.ok().flatten(), None);
+            self.asked_account = None;
+            match answer {
+                Ok(Services::Account(account)) => {
+                    (self.account, self.campaign_tracks) = (Some(account), None);
+                }
+                Ok(Services::Offline(tracks)) => {
+                    (self.account, self.campaign_tracks) = (None, Some(tracks));
+                    if own_server::is_set() {
+                        self.outcomes.push(Outcome::Notice([
+                            "Your server didn't let you in.",
+                            "Is it running, and is your name free there?",
+                        ]));
+                    }
+                }
+                Err(error) => gearbox_platform::log!("menus: {error:#}"),
+            }
         }
         self.asked_account.is_none()
     }
 
     fn start(&mut self, hud: &Hud, settings: &Settings) {
         let player = [settings.name.clone(), settings.region.clone()];
-        let knows_account = self.knows_account();
+        // The player's own server gives accounts to names.
+        if own_server::is_set() && player != self.asked_as {
+            self.asked_account = Some(ask_account(&self.game_files, &player));
+            self.asked_as = player.clone();
+        }
+        if !self.knows_account() {
+            return;
+        }
         match &self.state {
-            State::Waiting if knows_account => {}
+            State::Waiting => {}
             // Scripts only ask once who plays, so they start over.
             State::Running(_) if player != self.player => {
                 self.route.clear();
+                self.club_tag.borrow_mut().clear();
                 self.memory = Memory::new(kept());
             }
-            State::Waiting | State::Running(_) | State::Broken => return,
+            State::Running(_) | State::Broken => return,
         }
         self.player = player;
         self.known = Known::default();
@@ -343,20 +443,25 @@ impl GameMenu {
         Files {
             packs: self.packs.clone(),
             fonts: Face::ALL.into_iter().filter_map(|face| Some((face, hud.font(face)?))).collect(),
+            built_in_letters: hud.built_in_letters(),
             questions: Questions::default(),
             game_files: self.game_files.clone(),
             coming: self.painter.coming(),
             is_online: self.account.is_some(),
+            campaign_tracks: self.campaign_tracks.clone(),
             can_trace_rays: settings.can_trace_rays,
             player: self.who_plays(settings),
             best: self.best.clone(),
+            club_tag: self.club_tag.clone(),
+            skips_intro: !self.plays_intro,
+            reels: self.painter.reels(),
         }
     }
 
     fn who_plays(&self, settings: &Settings) -> Player {
         Player {
             name: settings.name.clone(),
-            zone: format!("World|{}", settings.region),
+            zone: zone_of(&settings.region),
             account: self.account.clone().unwrap_or_else(|| NO_ACCOUNT.into()),
         }
     }
@@ -372,7 +477,8 @@ impl GameMenu {
     ) {
         self.knows_account();
         let Player { name, zone, account } = self.who_plays(settings);
-        let rules = scripted_race::rules(world, mode, Driver { name, account, zone });
+        let driver = Driver { name, account, club_tag: self.club_tag.borrow().clone(), zone };
+        let rules = scripted_race::rules(world, mode, driver);
         if let Some(race) = self.race.as_mut().filter(|race| race.awaits_track) {
             race.change_track(&rules);
             return world.begin_scripted(mode.players);
@@ -399,6 +505,10 @@ impl GameMenu {
         let wishes = menus.take_wishes();
         let route = menus.route();
         if route != self.route {
+            if self.route == INTRO {
+                self.plays_intro = false;
+                self.painter.reels().borrow_mut().clear();
+            }
             keep(&self.memory);
             match own_page(&route) {
                 Some(page) => {
@@ -486,8 +596,9 @@ impl GameMenu {
     pub fn come_back(&mut self) {
         self.race = None;
         *self.best.borrow_mut() = best::known_times();
-        let route = self.route.clone();
-        self.open(&route);
+        if let State::Running(menus) = &mut self.state {
+            menus.reopen();
+        }
     }
 }
 
@@ -534,6 +645,33 @@ fn title_wish(files: &GameFiles, name: &str, arguments: &[Value]) -> Outcome {
     }
 }
 
+/// Find out whose account it is, or what there is without one.
+fn ask_account(files: &GameFiles, [name, region]: &[String; 2]) -> Pending<Services> {
+    let (files, name, zone) = (files.clone(), name.clone(), zone_of(region));
+    Pending::start(move || {
+        let account = if own_server::is_set() {
+            join_own_server(&name, &zone)
+        } else {
+            internet::has_account().then(own_account).flatten()
+        };
+        Ok(account.map_or_else(|| Services::Offline(files.campaign_tracks()), Services::Account))
+    })
+}
+
+/// As the scripts know it, like `World|Europe|France`.
+fn zone_of(region: &str) -> String {
+    format!("World|{region}")
+}
+
+fn join_own_server(name: &str, zone: &str) -> Option<String> {
+    let joined = own_server::join(name, zone);
+    match &joined {
+        Ok(_) => records::send_missing(),
+        Err(error) => gearbox_platform::log!("menus: {error}"),
+    }
+    joined.ok()
+}
+
 fn own_account() -> Option<String> {
     let answer = gearbox_menus::read(sites::OWN_ACCOUNT);
     (answer.status == FOUND).then_some(answer.body)
@@ -545,8 +683,9 @@ fn kept_file() -> Option<PathBuf> {
 
 /// What the scripts kept the last time.
 fn kept() -> serde_json::Map<String, serde_json::Value> {
-    let text = kept_file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+    let text = kept_file().and_then(|file| fs::read_to_string(file).ok());
+    let kept = text.and_then(|text| serde_json::from_str(&text).ok());
+    kept.unwrap_or_else(|| [(LEARN_OFFER.to_owned(), (!cfg!(test)).into())].into_iter().collect())
 }
 
 fn keep(memory: &Memory) {

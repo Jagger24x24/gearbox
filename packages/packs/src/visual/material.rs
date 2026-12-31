@@ -89,6 +89,9 @@ impl VisualCache {
         };
         mat.terrain = self.file_terrain(path, &b)?;
         self.texture_graph(path, &mut mat, 0, &mut std::collections::HashSet::new())?;
+        if mat.terrain.is_none() && super::terrain::names_layers(path, &b)? {
+            mat.ground_layer = self.ground_layer(path, &mat);
+        }
         let i = self.materials.len();
         self.materials.push(mat);
         self.material_ids.insert(key, i);
@@ -340,6 +343,7 @@ impl VisualCache {
                 Ok(i) => {
                     mat.textures = self.materials[i].textures.clone();
                     mat.terrain = self.materials[i].terrain.clone();
+                    mat.ground_layer = self.materials[i].ground_layer.clone();
                     mat.paints = self.materials[i].paints;
                     mat.light_scale = self.materials[i].light_scale;
                     mat.link = Some(path);

@@ -13,7 +13,7 @@ description = "Runs ManiaScript, the language of the game's own menus"
 [dependencies]
 anyhow = "1"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 gearbox-platform = { path = "../platform" }
 
 [lints]

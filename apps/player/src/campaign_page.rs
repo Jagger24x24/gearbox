@@ -73,7 +73,7 @@ impl Source {
         Ok(file)
     }
 
-    fn read(&self, packs: Option<&PackSet>) -> Result<Vec<u8>> {
+    pub fn read(&self, packs: Option<&PackSet>) -> Result<Vec<u8>> {
         match self {
             Self::File(path) => Ok(fs::read(path)?),
             Self::Packed(path) => match packs {

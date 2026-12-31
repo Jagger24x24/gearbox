@@ -58,3 +58,14 @@ pub fn parse(text: &str) -> Result<Json> {
     }
     Ok(serde_json::from_str(text)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_keeps_its_order() {
+        let text = r#"{"10":"a","9":"b","0":"c"}"#;
+        assert_eq!(to_json(&from_json(&parse(text).unwrap())).to_string(), text);
+    }
+}

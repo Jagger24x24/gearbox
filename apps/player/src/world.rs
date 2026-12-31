@@ -29,6 +29,7 @@ use gearbox_world::{OpenOptions, Prepared};
 use glam::{Mat4, Vec3};
 
 use crate::best::{self, Best};
+use crate::clips::Clips;
 use crate::events::{self, Event, Notice};
 use crate::formatted;
 use crate::hotseat::{Hotseat, Phase};
@@ -39,6 +40,7 @@ use crate::online::Online;
 use crate::podium::{Podium, Site};
 use crate::race::{ENDLESS_LAPS, Landmark, Race, Status};
 use crate::race_hud::Celebration;
+use crate::records;
 use crate::rivals::{Rank, Rival};
 use crate::rounds::{Standings, Step};
 use crate::screens;
@@ -93,6 +95,7 @@ struct Physics {
     skins: Vec<(CarSource, VisualWorld)>,
     music: Scene,
     intro: Vec<CameraFlight>,
+    clips: Clips,
     podium: Option<(Site, Option<PilotData>)>,
 }
 
@@ -144,6 +147,7 @@ impl Loading {
                     opponent.map(|replay| Best::from_replay(&replay, &install, &prepared)).transpose()?;
                 let runs = [&best, &opponent].into_iter().flatten();
                 let skins = other_skins(runs, &own_skin, &install, compressed)?;
+                let clips = Clips::read(&map, &packs, compressed);
                 let site = shows_podium.then(|| Site::find(&map)).flatten();
                 let podium = site.map(|site| {
                     let driver = driver.map(|driver| driver.load(packs, Stance::Standing, compressed));
@@ -153,8 +157,8 @@ impl Loading {
                     });
                     (site, driver)
                 });
-                let music = music(&map);
-                Ok(Physics { session, forced_car, best, opponent, skins, music, intro: map.intro, podium })
+                let (music, intro) = (music(&map), map.intro);
+                Ok(Physics { session, forced_car, best, opponent, skins, music, intro, clips, podium })
             }),
         }
     }
@@ -181,6 +185,7 @@ impl Loading {
             comments,
             uid,
             intro,
+            clips: physics.clips,
             forced_car: physics.forced_car,
             ..world
         })
@@ -266,6 +271,8 @@ pub struct World {
     pub landmarks: Arc<[Landmark]>,
     /// The flight of the camera before the first start.
     intro: Option<Flight>,
+    /// What starts when the car gets somewhere.
+    pub clips: Clips,
     /// What the camera shows after a match.
     podium: Option<Podium>,
     renderer: Renderer,
@@ -399,6 +406,7 @@ impl World {
             forced_car: None,
             landmarks: race.landmarks().into(),
             intro: None,
+            clips: Clips::default(),
             podium: None,
             renderer,
             visual,
@@ -605,7 +613,7 @@ impl World {
     fn shot(&self) -> Shot {
         match &self.intro {
             Some(flight) => flight.shot(),
-            None => *self.drivers[self.current].camera.shot(),
+            None => self.clips.shot().unwrap_or(*self.drivers[self.current].camera.shot()),
         }
     }
 
@@ -782,7 +790,12 @@ impl World {
         if let Some(celebration) = &mut self.drivers[self.current].celebration {
             celebration.advance(seconds, sound);
         }
-        let frame = self.drivers[self.current].race.frame();
+        let driver = &self.drivers[self.current];
+        let frame = driver.race.frame();
+        if self.drivers.len() == 1 {
+            let (respawns, track) = (driver.race.respawn_count(), driver.race.track());
+            self.clips.follow(&frame, respawns, seconds, &driver.camera, track);
+        }
         let stuck = frame.race_ms > 0
             && self.drivers[self.current].race.status == Status::Driving
             && frame.speed_kmh() < STUCK_KMH;
@@ -816,12 +829,13 @@ impl World {
 
     /// Keep the run that was just finished as the player's best one.
     pub fn keep_run(&mut self, time_ms: u32) {
-        if self.is_repeatable
-            && let Some(uid) = &self.uid
-            && let Err(error) =
-                best::keep(&run_name(uid, self.forced_car), self.drivers[self.current].race.inputs(), time_ms)
-        {
-            gearbox_platform::log!("best run: {error:#}");
+        let Some(uid) = self.uid.as_ref().filter(|_| self.is_repeatable) else { return };
+        let inputs = self.drivers[self.current].race.inputs();
+        match best::keep(&run_name(uid, self.forced_car), inputs, time_ms) {
+            // Records are for the car that the track is made for.
+            Ok(()) if self.forced_car.is_none() => records::send(uid),
+            Ok(()) => {}
+            Err(error) => gearbox_platform::log!("best run: {error:#}"),
         }
     }
 
@@ -989,13 +1003,19 @@ impl World {
         } else {
             car.wheels.iter().filter(|wheel| wheel.contact).count() as f32 / car.wheels.len() as f32
         };
-        if self.is_in_intro() || !self.drivers[self.current].camera.hides_car() {
+        let is_seen_from_elsewhere = self.is_in_intro() || self.clips.shot().is_some();
+        if is_seen_from_elsewhere || !self.drivers[self.current].camera.hides_car() {
             let place = body_transform(&car);
             self.visual.draw_car(&mut list, &self.shadow, place, Some(&car), None, grounded);
-            if self.is_in_intro() || !self.drivers[self.current].camera.is_inside() {
+            if is_seen_from_elsewhere || !self.drivers[self.current].camera.is_inside() {
                 self.visual.draw_driver(&mut list, place, &car);
             }
             self.visual.draw_bib(&mut list, place, &car, &self.bib(self.current, settings), 1.0);
+        }
+        for recorded in self.clips.cars() {
+            let place = body_transform(&recorded);
+            self.visual.draw_car(&mut list, &self.shadow, place, Some(&recorded), None, 0.0);
+            self.visual.draw_driver(&mut list, place, &recorded);
         }
         let car_place = Vec3::from(car.position());
         let ghosts = self.drivers[self.current].race.ghosts().filter(|_| {
@@ -1123,6 +1143,7 @@ impl World {
             self.visual.cast_shadows(&mut list, cascades, redraws_far);
         }
         self.follow_ray_tracing(settings);
+        self.renderer.set_quality(settings.quality());
         list.water_over_eye = self.drivers[self.current].race.water_over(shot.eye);
         let (eye, view_proj) = shot.view_proj_rel(aspect);
         let view_proj =

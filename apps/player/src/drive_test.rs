@@ -47,6 +47,7 @@ fn recording(heard: &[f32]) -> Vec<u8> {
 fn settings() -> Settings {
     let mut settings = Settings::default();
     (settings.name, settings.region) = ("Player".into(), "France".into());
+    settings.skip_intro = std::env::var_os("GEARBOX_FILM").is_none();
     settings
 }
 
@@ -223,6 +224,7 @@ fn finish_by_itself(game: &mut Game, texture: &wgpu::Texture) {
 /// or the home page. Their pictures go to `GEARBOX_PICTURES`.
 /// `GEARBOX_DEVICE` is `PlayStation` or `Xbox` for the icons of these controllers.
 /// `Finish1` waits for the car to finish by the inputs in the folder `GEARBOX_INPUTS`.
+/// With `GEARBOX_FILM` the intro comes before the pages.
 /// With `GEARBOX_STAYS` a race goes on through the next entries, like `Gas`, `Pause1` or `Select1`.
 #[test]
 #[ignore = "requires a local Trackmania installation, a GPU and a service account"]
@@ -237,7 +239,7 @@ fn the_games_own_menus_run() {
     let texture = canvas(&gpu, SIZE);
     let mut game = Game::new(gpu.clone(), &install, settings());
     let packs = std::sync::Arc::new(install.open().unwrap());
-    game.game_menu = Some(GameMenu::new(&install, packs, &gpu));
+    game.game_menu = Some(GameMenu::new(&install, packs, &gpu, &game.settings));
     let pages = std::env::var("GEARBOX_PAGES").unwrap_or_else(|_| "/home".into());
     game.device = match std::env::var("GEARBOX_DEVICE").as_deref() {
         Ok("PlayStation") => Device::PlayStation,
@@ -338,7 +340,7 @@ fn the_games_own_menus_run() {
 /// Drive a track, or `GEARBOX_MAP`, with the game's own scripts as its rules and everything on the screen.
 /// `GEARBOX_STEPS` presses other things instead of just finishing and starting again, like `300:Pause`,
 /// and takes pictures at frames, like `320:Picture`.
-/// `400:Click20x380` clicks on a pixel. `GEARBOX_MODE` names other rules, like `TrackMania/TM_HotSeat_Local`.
+/// `400:Click20x380` clicks on a pixel, and `400:Clip2` starts a clip of the track. `GEARBOX_MODE` names other rules, like `TrackMania/TM_HotSeat_Local`.
 #[test]
 #[ignore = "requires a local Trackmania installation and a GPU"]
 fn the_games_own_race_runs() {
@@ -351,7 +353,7 @@ fn the_games_own_race_runs() {
     let texture = canvas(&gpu, SIZE);
     let mut game = Game::new(gpu.clone(), &install, settings());
     let packs = std::sync::Arc::new(install.open().unwrap());
-    game.game_menu = Some(GameMenu::new(&install, packs, &gpu));
+    game.game_menu = Some(GameMenu::new(&install, packs, &gpu, &game.settings));
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/maps/pf-364816.Map.Gbx");
     game.load(&std::env::var_os("GEARBOX_MAP").map_or(golden, Into::into));
     if let Ok(script) = std::env::var("GEARBOX_MODE") {
@@ -402,10 +404,19 @@ fn the_games_own_race_runs() {
                     game.click(place);
                     continue;
                 }
+                if let Some(number) = step.strip_prefix("Clip")
+                    && let Screen::Driving(world) = &mut game.screen
+                {
+                    let car = world.driver().race.frame();
+                    world.clips.play(number.parse().unwrap(), &car);
+                    continue;
+                }
                 match (*step, command(step)) {
                     ("Picture", _) => keep(format!("{frame:05}")),
                     ("Release", _) => game.hold_key(KeyCode::ArrowUp, false),
                     ("Gas", _) => game.hold_key(KeyCode::ArrowUp, true),
+                    ("HoldLeft", _) => game.hold_key(KeyCode::ArrowLeft, true),
+                    ("LetGo", _) => game.hold_key(KeyCode::ArrowLeft, false),
                     ("PlayStation", _) => game.device = Device::PlayStation,
                     ("Xbox", _) => game.device = Device::OtherController,
                     ("ShowScores", _) => game.hold_key(KeyCode::Tab, true),
@@ -465,6 +476,7 @@ fn the_games_own_race_runs() {
 }
 
 /// Drive a map, or `GEARBOX_MAP` after `GEARBOX_MAP_BEFORE`, with the user's own plugins, and open their windows.
+/// The car follows the inputs in the folder `GEARBOX_INPUTS`, if that has some for the map.
 #[test]
 #[ignore = "requires a local Trackmania installation with Openplanet and a GPU"]
 fn openplanet_plugins_run_over_a_race() {
@@ -500,6 +512,8 @@ fn openplanet_plugins_run_over_a_race() {
         keep("plugins-before");
     }
     load(&mut game, &std::env::var_os("GEARBOX_MAP").map_or(golden, Into::into));
+    let Screen::Driving(world) = &mut game.screen else { unreachable!() };
+    follow_inputs(world);
     game.hold_key(KeyCode::ArrowUp, true);
     let burns = std::env::var_os("GEARBOX_BURNOUT").is_some();
     let mut spent = std::time::Duration::ZERO;
@@ -637,7 +651,7 @@ fn watch_intro(game: &mut Game, texture: &wgpu::Texture, keep: &dyn Fn(&str) -> 
 }
 
 /// Hold the accelerator on a press-forward map: it must load, draw and finish.
-/// `GEARBOX_PICTURES` keeps the frames, `GEARBOX_WAIT` stays at the start, `GEARBOX_INTRO` watches the flight before it, `GEARBOX_CAMPAIGN` plays a track of a campaign, `GEARBOX_BURNOUT` burns tires there, `GEARBOX_RAYS` traces rays, `GEARBOX_CAR_SKIN` wears a skin's file, `GEARBOX_CLOUDS` lets the wind blow for that many seconds before, and `GEARBOX_MAP` tries another map without expecting a finish.
+/// `GEARBOX_PICTURES` keeps the frames, `GEARBOX_WAIT` stays at the start, `GEARBOX_INTRO` watches the flight before it, `GEARBOX_CAMPAIGN` plays a track of a campaign, `GEARBOX_BURNOUT` burns tires there, `GEARBOX_RAYS` traces rays, `GEARBOX_LOW` turns the graphics down, `GEARBOX_CAR_SKIN` wears a skin's file, `GEARBOX_CLOUDS` lets the wind blow for that many seconds before, and `GEARBOX_MAP` tries another map without expecting a finish.
 #[test]
 #[ignore = "requires a local Trackmania installation and a GPU"]
 fn a_press_forward_map_loads_draws_and_finishes() {
@@ -659,6 +673,13 @@ fn a_press_forward_map_loads_draws_and_finishes() {
         settings.car_color = color.to_str().unwrap().parse().unwrap();
     }
     settings.ray_tracing = std::env::var_os("GEARBOX_RAYS").is_some();
+    if std::env::var_os("GEARBOX_LOW").is_some() {
+        settings.resolution = 50.0;
+        settings.corner_shading = false;
+        settings.plants = false;
+        settings.clouds = false;
+        settings.smooth_edges = false;
+    }
     let mut game = Game::new(gpu.clone(), &install, settings);
     if let Some(file) = std::env::var_os("GEARBOX_CAR_SKIN") {
         game.wear(file.into());
@@ -1099,7 +1120,7 @@ fn a_race_on_a_server_is_driven_with_others() {
     let mut last = Instant::now();
     let mut guest: Option<Guest> = None;
     let packs = std::sync::Arc::new(install.open().unwrap());
-    game.game_menu = Some(GameMenu::new(&install, packs, &gpu));
+    game.game_menu = Some(GameMenu::new(&install, packs, &gpu, &game.settings));
     let mut draw = |game: &mut Game| {
         if guest.is_none()
             && matches!(game.screen, Screen::Driving(_))
@@ -1209,9 +1230,12 @@ fn a_race_on_a_server_is_driven_with_others() {
         keep("online-scores");
         game.hold_key(KeyCode::Tab, false);
         // Everybody goes on to a track that the host chooses in the pause menu.
-        const ADVANCED_OPTIONS: &str = "Click607x560";
-        const MANAGE_SERVER: &str = "Click633x416";
-        for step in ["Pause", ADVANCED_OPTIONS, MANAGE_SERVER, "Down", "Select", "Right", "Select"] {
+        const ADVANCED_OPTIONS: &str = "Click617x498";
+        const MANAGE_SERVER: &str = "Click630x358";
+        for (number, step) in ["Pause", ADVANCED_OPTIONS, MANAGE_SERVER, "Down", "Select", "Right", "Select"]
+            .into_iter()
+            .enumerate()
+        {
             match click(step) {
                 Some(place) => _ = game.click(place),
                 None => _ = game.command(command(step).unwrap()),
@@ -1219,6 +1243,7 @@ fn a_race_on_a_server_is_driven_with_others() {
             for _ in 0..50 {
                 draw(&mut game);
             }
+            keep(&format!("online-choosing-{number}"));
         }
         assert!(matches!(game.screen, Screen::Maps), "the host can't choose a track");
         game.command(Command::Back);

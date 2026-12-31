@@ -393,6 +393,19 @@ impl World {
         }
     }
 
+    /// Scroll the closest frame around a control that isn't at its end, by a step of its grid.
+    pub fn scroll_around(&mut self, id: u32, direction: f32) {
+        let mut inner = id;
+        while let Some(control) = self.controls.get_mut(&inner) {
+            let [across, before] = control.scroll;
+            control.scroll_to([across, before + direction * control.scroll_grid[1]]);
+            if control.scroll[1] != before {
+                return;
+            }
+            inner = control.parent;
+        }
+    }
+
     /// Where the anchor of a control is on the screen, and how much it is scaled.
     pub fn absolute(&self, id: u32) -> ([f32; 2], f32) {
         let Some(control) = self.controls.get(&id) else {
@@ -731,6 +744,8 @@ impl World {
             }
             "IsKeyPressed" => Value::Bool(self.keys.contains(&first.integer()?)),
             "PlayUiSound" => Value::Null,
+            // Nobody else reads what the player sees.
+            "FilterProfanities" => Value::Text(first.text()),
             "OpenLink" => {
                 self.wishes.push(Wish::OpenLink(first.text().to_string()));
                 Value::Null

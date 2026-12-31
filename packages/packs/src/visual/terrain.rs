@@ -60,6 +60,9 @@ impl VisualCache {
         if let Err(error) = self.read_plants(&path, &array.names, &array.textures) {
             self.report("plants", &path, format!("{error:#}"));
         }
+        for (name, &texture) in array.names.iter().zip(&array.textures) {
+            self.ground_layers.insert(layer_key(&path, name), texture);
+        }
         let broad = match array_path(ctx, start, BROAD_ARRAY)? {
             Some(path) => self.texture_array(&path, "_X2.dds")?,
             None => TextureArray::default(),
@@ -77,6 +80,16 @@ impl VisualCache {
             None => None,
         };
         Ok(Some(Terrain { textures: [broad.textures, array.textures].concat(), layers }))
+    }
+
+    /// The layer whose picture a material shows from above. Some materials name the layer of another region
+    /// instead, but their pictures go by the right name.
+    pub(super) fn ground_layer(&self, path: &str, material: &Material) -> Option<String> {
+        let picture = |sampler| material.textures.iter().find(|binding| binding.sampler == sampler);
+        let picture = picture("PyBaseColor").or_else(|| picture("PxzBaseColor"))?;
+        let file = norm(&self.textures[picture.texture].name);
+        let name = file.rsplit('\\').next()?.strip_suffix("_d.dds")?;
+        Some(layer_key(path, name))
     }
 
     fn texture_array(&mut self, path: &str, ending: &str) -> Result<TextureArray> {
@@ -153,6 +166,20 @@ impl VisualCache {
             })
             .collect()
     }
+}
+
+/// Whether the material in a file names layers of the ground, such as that of penalty grass.
+pub(super) fn names_layers(path: &str, bytes: &[u8]) -> Result<bool> {
+    let layout = crate::nodes::layout(bytes)?;
+    let ctx = Ctx { buf: bytes, layout: &layout, path };
+    Ok(custom_materials(&ctx).into_iter().any(|start| matches!(layer_names(&ctx, start), Ok(Some(_)))))
+}
+
+/// A layer by its name and its region, whose folder the path starts with.
+fn layer_key(path: &str, name: &str) -> String {
+    let path = norm(path);
+    let region = path.split('\\').next().unwrap_or_default();
+    format!("{region}\\{}", name.to_ascii_lowercase())
 }
 
 /// The path of the texture array with this ending that a custom material samples.

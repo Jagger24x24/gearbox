@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use gearbox_render::renderer::Quality;
+
 use crate::controls::ControlSettings;
 use crate::wardrobe::country_code;
 
@@ -45,6 +47,9 @@ pub enum SkinChoice {
     File(String),
 }
 
+/// The graphics chips of phones are slow for all the pixels on their screens, and get hot.
+const IS_PHONE: bool = cfg!(target_os = "android");
+
 /// What the player can change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,7 +62,16 @@ pub struct Settings {
     #[serde(skip)]
     pub full_screen: bool,
     pub vertical_sync: bool,
+    /// The most pictures in a second. Nothing limits them at 0.
+    pub frame_limit: f32,
+    /// How many percent of the window's pixels are drawn along each side of the scene.
+    pub resolution: f32,
+    pub smooth_edges: bool,
     pub shadows: bool,
+    /// Darken the corners that light from around hardly reaches.
+    pub corner_shading: bool,
+    pub plants: bool,
+    pub clouds: bool,
     /// Trace light and mirrors with rays, where the graphics card can.
     pub ray_tracing: bool,
     /// Whether the graphics card can do that.
@@ -70,6 +84,8 @@ pub struct Settings {
     pub music_volume: f32,
     pub menu_volume: f32,
     pub mute_unfocused: bool,
+    /// Begin with the menus, without the game's warning, logos and film.
+    pub skip_intro: bool,
     /// The loudness in quarters, as earlier versions kept it.
     #[serde(skip_serializing)]
     volume: Option<u8>,
@@ -106,7 +122,13 @@ impl Default for Settings {
             region: String::new(),
             full_screen: false,
             vertical_sync: true,
+            frame_limit: if IS_PHONE { 60.0 } else { 0.0 },
+            resolution: if IS_PHONE { 50.0 } else { 100.0 },
+            smooth_edges: true,
             shadows: true,
+            corner_shading: !IS_PHONE,
+            plants: true,
+            clouds: true,
             ray_tracing: false,
             can_trace_rays: false,
             audio: true,
@@ -115,6 +137,8 @@ impl Default for Settings {
             music_volume: 0.0,
             menu_volume: 0.0,
             mute_unfocused: true,
+            // A browser would have to download the film first, and play it without its sound.
+            skip_intro: cfg!(target_arch = "wasm32"),
             volume: None,
             alternate_cameras: [false; 3],
             effect_messages: true,
@@ -138,6 +162,27 @@ impl Settings {
     pub const COLORS: u8 = 24;
     /// The quietest and loudest volume.
     pub const DECIBELS: [f32; 2] = [-40.0, 0.0];
+    pub const RESOLUTIONS: [f32; 2] = [25.0, 100.0];
+    pub const RESOLUTION_STEP: f32 = 5.0;
+    pub const FRAME_LIMITS: [f32; 2] = [0.0, 240.0];
+    pub const FRAME_LIMIT_STEP: f32 = 30.0;
+
+    /// How much work the renderer puts into its pictures.
+    pub fn quality(&self) -> Quality {
+        let [least, most] = Self::RESOLUTIONS;
+        Quality {
+            scale: self.resolution.clamp(least, most) / 100.0,
+            smooths_edges: self.smooth_edges,
+            shades_corners: self.corner_shading,
+            grows_plants: self.plants,
+            draws_clouds: self.clouds,
+        }
+    }
+
+    /// How long a picture lasts at least, where something limits them.
+    pub fn least_frame_seconds(&self) -> Option<f32> {
+        (self.frame_limit >= 1.0).then(|| 1.0 / self.frame_limit)
+    }
 
     pub fn hue(&self) -> f32 {
         f32::from(self.car_color % Self::COLORS) / f32::from(Self::COLORS)

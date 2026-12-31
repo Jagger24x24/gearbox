@@ -39,7 +39,8 @@ impl Uniform {
 }
 
 pub struct Meter {
-    pipeline: wgpu::ComputePipeline,
+    /// For pictures with more than one sample in a pixel, and for those without.
+    pipelines: [wgpu::ComputePipeline; 2],
     uniform: wgpu::Buffer,
     /// The exposure, which the scene's shader reads.
     pub exposure: wgpu::Buffer,
@@ -53,14 +54,19 @@ pub struct MeterJob {
 
 impl Meter {
     pub fn new(d: &wgpu::Device) -> Self {
-        let shader = d.create_shader_module(wgpu::include_wgsl!("exposure.wgsl"));
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("exposure"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("measure"),
-            compilation_options: Default::default(),
-            cache: None,
+        let pipelines = shader_sources().map(|source| {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("exposure"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("exposure"),
+                layout: None,
+                module: &shader,
+                entry_point: Some("measure"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
         });
         let uniform = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("exposure curve"),
@@ -73,7 +79,7 @@ impl Meter {
             contents: bytemuck::bytes_of(&[1.0f32, 0.0]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
-        Self { pipeline, uniform, exposure }
+        Self { pipelines, uniform, exposure }
     }
 
     /// Start over with a guess, until the first picture is measured.
@@ -81,16 +87,18 @@ impl Meter {
         q.write_buffer(&self.exposure, 0, bytemuck::bytes_of(&[guess, 0.0]));
     }
 
-    /// Measure `picture`, which is drawn `seconds` after the one before.
+    /// Measure `picture`, which has so many samples in each pixel and is drawn `seconds` after the one before.
     pub fn job(
         &self,
         d: &wgpu::Device,
         q: &wgpu::Queue,
         picture: &wgpu::TextureView,
+        samples: u32,
         curve: &ExposureCurve,
         seconds: f32,
     ) -> MeterJob {
         q.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&Uniform::new(curve, seconds)));
+        let pipeline = &self.pipelines[usize::from(samples == 1)];
         let resources = [
             wgpu::BindingResource::TextureView(picture),
             self.exposure.as_entire_binding(),
@@ -102,11 +110,17 @@ impl Meter {
             .collect();
         let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("exposure"),
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
-        MeterJob { pipeline: self.pipeline.clone(), bind }
+        MeterJob { pipeline: pipeline.clone(), bind }
     }
+}
+
+/// The shader for pictures with more than one sample in a pixel, and for those without.
+fn shader_sources() -> [String; 2] {
+    let source = include_str!("exposure.wgsl");
+    [source.into(), source.replace("texture_multisampled_2d", "texture_2d")]
 }
 
 impl MeterJob {
@@ -137,10 +151,11 @@ mod tests {
     #[test]
     fn the_shader_is_valid() {
         use wgpu::naga::{front::wgsl, valid};
-        let source = include_str!("exposure.wgsl");
-        let module = wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        for source in shader_sources() {
+            let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
     }
 }
