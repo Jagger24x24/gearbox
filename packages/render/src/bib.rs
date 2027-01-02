@@ -19,10 +19,12 @@ const PICTURE: u32 = 64;
 const FILLED: [f32; 2] = [0.97, 1.0];
 
 /// What is written on a car.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bib {
     pub trigram: String,
     pub number: String,
+    /// The color of the letters, or nothing for white.
+    pub color: Option<[f32; 3]>,
 }
 
 impl Bib {
@@ -178,7 +180,8 @@ mod tests {
 
     #[test]
     fn every_cell_has_its_character() {
-        let bib = |trigram: &str, number: &str| Bib { trigram: trigram.into(), number: number.into() };
+        let bib =
+            |trigram: &str, number: &str| Bib { trigram: trigram.into(), number: number.into(), color: None };
         assert_eq!(bib("ANA", "01").characters(), ['0', '1', 'A', 'N', 'A']);
         assert_eq!(bib("PB", "").characters(), [' ', ' ', 'P', 'B', ' ']);
         assert_eq!(Bib::trigram(" ana.b"), "ANA");

@@ -27,6 +27,8 @@ pub struct Found {
 pub enum News {
     /// The next track, as a file.
     Map(PathBuf),
+    /// A player says something to everybody.
+    Chat { name: String, text: String },
     /// We are no longer on the server, for this reason.
     Closed(String),
 }
@@ -41,6 +43,8 @@ pub struct Rank {
 
 /// Somebody else's car.
 pub struct Rival {
+    /// What the server calls them.
+    pub number: u8,
     pub name: String,
     /// 0 without a time.
     pub rank: usize,

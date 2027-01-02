@@ -248,6 +248,18 @@ pub fn keep_time(map_uid: &str, time_ms: u32) -> Result<()> {
     Ok(fs::write(file, time_ms.to_string())?)
 }
 
+/// How many laps the player has finished on a map, for its medals.
+pub fn laps(map_uid: &str) -> u32 {
+    let text = best_file(map_uid, "laps").and_then(|file| fs::read_to_string(file).ok());
+    text.and_then(|text| text.trim().parse().ok()).unwrap_or_default()
+}
+
+pub fn count_lap(map_uid: &str) -> Result<()> {
+    let file = best_file(map_uid, "laps").context("the map has no usable id")?;
+    fs::create_dir_all(folder().join("best"))?;
+    Ok(fs::write(file, (laps(map_uid) + 1).to_string())?)
+}
+
 /// The best times on all maps driven here, by the ids of the maps.
 pub fn known_times() -> HashMap<String, u32> {
     let best = files_in(&folder().join("best")).into_iter().filter_map(|file| {
@@ -294,6 +306,18 @@ fn write(file: &Path, inputs: &Run) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_laps_are_counted() {
+        let map = format!("laps-{}", std::process::id());
+        assert_eq!(laps(&map), 0);
+        for _ in 0..2 {
+            count_lap(&map).unwrap();
+        }
+        assert_eq!(laps(&map), 2);
+        fs::remove_file(best_file(&map, "laps").unwrap()).unwrap();
+        assert!(count_lap("../laps").is_err());
+    }
 
     #[test]
     fn only_plain_map_ids_become_file_names() {

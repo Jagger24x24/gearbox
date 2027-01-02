@@ -18,6 +18,7 @@ use winit::keyboard::KeyCode;
 
 use crate::best;
 use crate::campaign_page::{self, CampaignPage, Source};
+use crate::chat::Chat;
 use crate::controller::PadEvent;
 use crate::controls::{Action, Bindings, Command, Device, Input};
 use crate::game_menu::{self, GameMenu, Page, TrackPlace};
@@ -152,6 +153,7 @@ pub struct Game {
     asked_records: Option<Pending<Records>>,
     /// The place on a server.
     pub online: Option<Online>,
+    pub chat: Chat,
     /// The way into a room, once the server tells it.
     asked_room: Option<Pending<Room>>,
     /// Whether the server that we are on, or on the way to, is a room of the player's own server.
@@ -273,6 +275,7 @@ impl Game {
             guests: Guests::default(),
             asked_records: None,
             online: None,
+            chat: Chat::default(),
             asked_room: None,
             is_in_room: false,
             parked: None,
@@ -669,6 +672,32 @@ impl Game {
         }
     }
 
+    /// Whether the race on a server is on the screen, with nothing over it that hides the chat.
+    fn shows_chat(&self) -> bool {
+        self.online.is_some()
+            && self.popup.is_none()
+            && matches!(self.screen, Screen::Driving(_))
+            && !self.script().is_some_and(|race| race.is_loading() || race.pages.hides_chat())
+    }
+
+    /// Let a key open the chat or write there, and return whether it did.
+    fn press_chat(&mut self, key: KeyCode, repeats: bool, text: &str) -> bool {
+        const OPEN: KeyCode = KeyCode::KeyT;
+        if self.chat.is_open() && self.shows_chat() {
+            let said = self.chat.press(key, text);
+            if let (Some(said), Some(online)) = (said, &self.online) {
+                online.say(said);
+            }
+            return true;
+        }
+        let is_free = self.settings.controls.keys.action(key).is_none();
+        let opens = key == OPEN && !repeats && is_free && self.is_driving() && self.shows_chat();
+        if opens {
+            self.chat.open();
+        }
+        opens
+    }
+
     /// Handle a key that was pressed or let go, with the text that it writes.
     pub fn key(&mut self, key: KeyCode, pressed: bool, repeats: bool, text: &str) -> Option<Request> {
         if pressed {
@@ -690,7 +719,7 @@ impl Game {
             }
             return None;
         }
-        if pressed && self.catch_key(key, text) {
+        if pressed && (self.press_chat(key, repeats, text) || self.catch_key(key, text)) {
             return None;
         }
         self.hold_key(key, pressed);
@@ -1059,6 +1088,7 @@ impl Game {
 
     fn leave_server(&mut self) {
         (self.online, self.parked) = (None, None);
+        self.chat = Chat::default();
         (self.asked_room, self.is_in_room) = (None, false);
     }
 
@@ -1109,10 +1139,14 @@ impl Game {
                 Err(error) => self.network_page.error = Some(format!("{error:#}")),
             },
             network_page::Outcome::Join(address) => {
-                let online = Online::join(&address, &self.settings.name, &self.install.packs);
+                let online = Online::join(&address, &self.settings.name, self.zone(), &self.install.packs);
                 self.wait_for_server(online, "Joining the server ...");
             }
         }
+    }
+
+    fn zone(&self) -> String {
+        game_menu::zone_of(&self.settings.region)
     }
 
     fn choose_hosted_track(&mut self) {
@@ -1147,7 +1181,7 @@ impl Game {
         self.parked = None;
         let online = match self.online.take() {
             Some(online) => online.play(map).map(|()| online),
-            None => Online::host(map, &self.settings.name, &self.install.packs, self.guests),
+            None => Online::host(map, &self.settings.name, self.zone(), &self.install.packs, self.guests),
         };
         self.wait_for_server(online, "Preparing the track ...");
     }
@@ -1175,6 +1209,7 @@ impl Game {
                     (self.match_track, self.parked) = (None, None);
                     self.begin_loading(&map, None, false);
                 }
+                News::Chat { name, text } => self.chat.hear(Some(&name), &text),
                 News::Closed(reason) => return self.open_network(Some(reason)),
             }
         }
@@ -1878,6 +1913,9 @@ impl Game {
             screens::popup(&mut self.hud, popup, self.browser.sorting(), &self.settings, self.device);
         }
         self.title_bar.draw(&mut self.hud, &self.settings, is_driving, seconds);
+        if self.shows_chat() {
+            self.chat.draw(&mut self.hud, seconds, self.touch.is_used);
+        }
         let shown = self.shown_with_touch();
         self.touch.draw(&mut self.hud, shown);
         self.hud.draw(&mut encoder, target, background);
@@ -1962,6 +2000,7 @@ impl Game {
             }
             Outcome::Sound(address, decibels) => self.sound.menu_plays(&address, decibels),
             Outcome::Link(address) => self.follow_link(&address),
+            Outcome::Chat(text) => self.chat.hear(None, &text),
         }
     }
 
@@ -2076,6 +2115,7 @@ impl Game {
         touch::Shown {
             is_driving: self.is_driving(),
             has_plugins,
+            has_chat: self.shows_chat() && !self.chat.is_open(),
             overlay: self.shows_overlay(),
             has_controller: self.touch.hides_driving,
         }
@@ -2118,6 +2158,7 @@ impl Game {
             Deed::TurnWheel(lines) => self.turn_wheel(lines),
             Deed::Hold => return self.press_on_screen(None),
             Deed::Press(Control::Keyboard) => return Some(Request::ShowKeyboard),
+            Deed::Press(Control::Chat) => self.chat.open(),
             Deed::Press(Control::Openplanet) => return self.press_key(KeyCode::F3, true, false, ""),
             Deed::Press(control) => {
                 return self.press_on_screen(control.button(&self.settings.controls.buttons));
@@ -2142,6 +2183,7 @@ impl Game {
     /// Whether something waits for a text.
     pub fn wants_text(&mut self) -> bool {
         matches!(self.popup, Some(Popup::Setup(_) | Popup::SaveReplay(_)))
+            || self.chat.is_open() && self.shows_chat()
             || self.shown_plugins().is_some_and(|plugins| plugins.wants_text())
     }
 

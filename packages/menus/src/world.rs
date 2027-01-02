@@ -161,7 +161,7 @@ const MANAGERS: [(&str, &str); 25] = [
 ];
 
 /// Each class with the one it is a kind of.
-const PARENTS: [(&str, &str); 29] = [
+const PARENTS: [(&str, &str); 31] = [
     ("CMlFrame", "CMlControl"),
     ("CMlQuad", "CMlControl"),
     ("CMlLabel", "CMlControl"),
@@ -175,6 +175,8 @@ const PARENTS: [(&str, &str); 29] = [
     ("CTaskResult_GetDisplayNameResult", "CTaskResult"),
     ("CTaskResult_NSMapList", "CTaskResult"),
     ("CTaskResult_NSMap", "CTaskResult"),
+    ("CTaskResult_Natural", "CWebServicesTaskResult_Natural"),
+    ("CWebServicesTaskResult_Natural", "CTaskResult"),
     ("CTaskResult_UserZoneList", "CTaskResult"),
     ("CTaskResult_PrestigeList", "CTaskResult"),
     ("CTaskResult_Ghost", "CTaskResult"),
@@ -744,6 +746,10 @@ impl World {
             }
             "IsKeyPressed" => Value::Bool(self.keys.contains(&first.integer()?)),
             "PlayUiSound" => Value::Null,
+            "RequestSpectatorClient" => {
+                self.spectate(first.is_true());
+                Value::Null
+            }
             // Nobody else reads what the player sees.
             "FilterProfanities" => Value::Text(first.text()),
             "OpenLink" => {
@@ -852,6 +858,10 @@ impl World {
 }
 
 impl Host for World {
+    fn keeper(&self, object: Object) -> Object {
+        playground::keeper(self, object)
+    }
+
     fn get(&mut self, object: Object, name: Symbol) -> Result<Value> {
         let name = name.as_str();
         match object.class.as_str() {

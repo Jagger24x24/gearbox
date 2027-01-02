@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use gearbox_engine::Controls;
+use gearbox_gbx::map::AuthorClone;
 use gearbox_menus::{
     self as menus, Change, Crossing, Driver, Laps, Menus, Motion, Order, Run, Server, Source, Special, Track,
     Wish,
@@ -12,6 +13,7 @@ use gearbox_menus::{
 use gearbox_packs::install::Game as Install;
 use gearbox_platform::internet;
 use gearbox_platform::time::{Duration, Instant};
+use gearbox_render::bib::Bib;
 use gearbox_render::visual::VisualWorld;
 
 use crate::best::Best;
@@ -82,6 +84,8 @@ pub enum Outcome {
     },
     Sound(String, f32),
     Link(String),
+    /// The rules say something in the chat.
+    Chat(String),
 }
 
 /// A ghost on its way from the internet.
@@ -109,6 +113,8 @@ pub struct ScriptedRace {
     known: Known,
     /// Whether a server moves the cars and starts the races.
     is_online: bool,
+    /// To which side the player steers while they watch the others.
+    leans: f32,
 }
 
 /// Somebody who drives.
@@ -171,6 +177,7 @@ fn track(world: &World) -> Track {
     let time = |time: Option<u32>| time.map_or(-1, |time| time as i32);
     let [author, gold, silver, bronze] = world.medals.map(time);
     let laps = world.driver().race.laps().total;
+    let clone = |clone: &AuthorClone| menus::CloneStart { offset: clone.offset_ms, speed: clone.speed };
     let author_name = world.author.clone().unwrap_or_default();
     Track {
         uid: world.uid.clone().unwrap_or_default(),
@@ -183,6 +190,10 @@ fn track(world: &World) -> Track {
         medals: [bronze, silver, gold, author],
         laps: (laps > 0).then_some(laps as i32),
         landmarks: world.landmarks.iter().map(landmark).collect(),
+        author_run: world.clones.as_ref().map(|clones| menus::AuthorRun {
+            times: clones.checkpoints_ms.clone(),
+            clones: clones.starts.iter().map(clone).collect(),
+        }),
     }
 }
 
@@ -237,6 +248,7 @@ impl ScriptedRace {
             followed: None,
             known: Known::default(),
             is_online: mode.server.is_some(),
+            leans: 0.0,
         }
     }
 
@@ -309,6 +321,11 @@ impl ScriptedRace {
         held: &[(f32, Controls)],
         sound: &mut Sound,
     ) {
+        self.choose_watched(held);
+        if self.pages.is_spectating() {
+            self.seats[0].is_waiting = true;
+        }
+        world.spectate(self.pages.is_spectating(), self.pages.watched());
         let has_started = world.advance_online(online, held, sound);
         self.pages.follow_rivals(&online.others(&world.driver().race));
         if !has_started {
@@ -320,6 +337,17 @@ impl ScriptedRace {
             seat.is_waiting = false;
         } else if !seat.is_waiting {
             self.pages.ask_respawn(0, true);
+        }
+    }
+
+    /// Steering to a side goes on to the next car while the player watches.
+    fn choose_watched(&mut self, held: &[(f32, Controls)]) {
+        const LEANS_FROM: f32 = 0.5;
+        let steer = held.last().map_or(0.0, |(_, controls)| controls.steer);
+        let leans = if steer.abs() < LEANS_FROM { 0.0 } else { steer.signum() };
+        let before = std::mem::replace(&mut self.leans, leans);
+        if self.pages.is_spectating() && leans != 0.0 && leans != before {
+            self.pages.watch_next(leans < 0.0);
         }
     }
 
@@ -411,6 +439,10 @@ impl ScriptedRace {
         };
         let motions: Vec<Motion> = self.seats.iter().zip(world.drivers()).map(motion).collect();
         self.pages.follow_motion(&motions);
+        if let Some(author_ms) = world.author_ms() {
+            self.pages.follow_author(author_ms);
+        }
+        world.clone_rank = world.clones.is_some().then(|| self.pages.rank_on_car());
         for (number, driver) in world.drivers().enumerate() {
             self.tell_crossings(number, &driver.race, &world.landmarks);
         }
@@ -497,7 +529,22 @@ impl ScriptedRace {
                 let labeled = |run: Arc<Best>| Arc::new(Best { label: Some(label), ..(*run).clone() });
                 self.shown.extend(run.map(|run| (shown, labeled(run))));
             }
-            Order::RemoveGhost { shown } => _ = self.shown.remove(&shown),
+            Order::RemoveGhost { shown } => {
+                self.shown.remove(&shown);
+                if let Some(clones) = &mut world.clones {
+                    clones.bibs.retain(|(clone, _)| *clone != shown);
+                }
+            }
+            Order::AddClone { shown } => {
+                let clones = world.clones.iter_mut();
+                clones.for_each(|clones| clones.bibs.push((shown, Bib::default())));
+            }
+            Order::LabelClone { shown, text, color } => {
+                let mut bibs = world.clones.iter_mut().flat_map(|clones| &mut clones.bibs);
+                let Some((_, bib)) = bibs.find(|(clone, _)| *clone == shown) else { return };
+                let (number, trigram) = text.split_at_checked(2).unwrap_or((&text, ""));
+                *bib = Bib { trigram: trigram.into(), number: number.into(), color: Some(color) };
+            }
             Order::StartGhosts(start) => self.ghosts_start = start,
             Order::Follow(shown) => {
                 self.followed = shown;
@@ -512,6 +559,7 @@ impl ScriptedRace {
             }
             Order::ChooseTrack => outcomes.push(Outcome::ChooseTrack),
             Order::RestartTrack => outcomes.push(Outcome::RestartTrack),
+            Order::Chat(text) => outcomes.push(Outcome::Chat(text)),
             Order::Leave => outcomes.push(Outcome::Leave),
         }
     }

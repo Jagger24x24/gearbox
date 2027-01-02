@@ -185,6 +185,9 @@ The menus show what else there is:
   opens when somebody joins and closes when it was empty for two minutes. Those with many tracks go on to
   the next one every five minutes.
 - **Track of the day:** Nadeo's with `--find` and a service account, else one of the season's.
+- **Chat and watching:** in rooms and on Gearbox's servers on your network, T or the CHAT button on a phone opens the
+  chat. SPECTATOR in the pause menu takes your car off the track to watch the others; steer to go from one to
+  the next. Neither works on Trackmania's dedicated servers.
 - **Cup of the day:** when the track of the day comes out, and eight and sixteen hours later, its room is a cup for ten
   minutes. The fastest wins, and there are no knockout rounds. LIVE > EVENTS keeps the results.
 

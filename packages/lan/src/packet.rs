@@ -33,6 +33,12 @@ pub enum Form {
     Standings = 40,
     /// The club tag of a player. Only our servers send it.
     ClubTag = 41,
+    /// The zone of a player, whose flag they have. Only ours tell it.
+    Zone = 42,
+    /// What a player says to everybody. Only ours tell it.
+    Chat = 43,
+    /// Whether a player only watches the others. Only our clients send it.
+    Watching = 44,
     Other = 255,
 }
 
@@ -41,7 +47,7 @@ impl Form {
         use Form::*;
         let known = [
             Search, Found, Ping, Connection, Admin, TimeSync, Mode, Map, Race, NewPing, Cars, Standings,
-            ClubTag,
+            ClubTag, Zone, Chat, Watching,
         ];
         known.into_iter().find(|&form| form as u8 == number).unwrap_or(Other)
     }

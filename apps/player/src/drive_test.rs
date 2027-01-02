@@ -1229,6 +1229,40 @@ fn a_race_on_a_server_is_driven_with_others() {
         }
         keep("online-scores");
         game.hold_key(KeyCode::Tab, false);
+        for step in ["PressKeyT", "PressKeyH", "PressKeyI"] {
+            press(&mut game, step);
+        }
+        for _ in 0..10 {
+            draw(&mut game);
+        }
+        keep("online-chat-0");
+        press(&mut game, "PressEnter");
+        for _ in 0..30 {
+            draw(&mut game);
+        }
+        keep("online-chat-1");
+        // The own car leaves the track until the button is pressed again.
+        const SPECTATOR: &str = "Click660x418";
+        for (number, is_spectating) in [true, false].into_iter().enumerate() {
+            game.command(Command::Pause);
+            for _ in 0..40 {
+                draw(&mut game);
+            }
+            game.click(click(SPECTATOR).unwrap());
+            for _ in 0..20 {
+                draw(&mut game);
+            }
+            keep(&format!("online-spectator-{number}-menu"));
+            if !game.is_driving() {
+                game.command(Command::Back);
+            }
+            for _ in 0..120 {
+                draw(&mut game);
+            }
+            keep(&format!("online-spectator-{number}"));
+            assert_eq!(game.script().map(|race| race.pages.is_spectating()), Some(is_spectating));
+            assert_ne!(game.script().map(|race| race.has_car()), Some(is_spectating));
+        }
         // Everybody goes on to a track that the host chooses in the pause menu.
         const ADVANCED_OPTIONS: &str = "Click617x498";
         const MANAGE_SERVER: &str = "Click630x358";

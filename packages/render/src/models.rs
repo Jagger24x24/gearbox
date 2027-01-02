@@ -674,7 +674,9 @@ impl VisualGpu {
     /// Write the letters and the number on the back of a car.
     pub fn draw_bib(&self, d: &mut DrawList, car: Mat4, frame: &Frame, bib: &Bib, opacity: f32) {
         let Some(model) = self.cars.get(&frame.model) else { return };
-        self.write(d, drawn_body(frame.model, car), &model.cells[..bib::BACK], &bib.characters(), opacity);
+        let [red, green, blue] = bib.color.unwrap_or([1.0; 3]);
+        let tint = [red, green, blue, opacity];
+        self.write(d, drawn_body(frame.model, car), &model.cells[..bib::BACK], &bib.characters(), tint);
     }
 
     fn write(
@@ -683,17 +685,11 @@ impl VisualGpu {
         car: Mat4,
         cells: &[Option<MeshId>],
         characters: &[char],
-        opacity: f32,
+        tint: [f32; 4],
     ) {
         for (cell, character) in cells.iter().zip(characters) {
             let (Some(mesh), Some(&texture)) = (*cell, self.characters.get(character)) else { continue };
-            d.instances.push(Instance {
-                mesh,
-                texture,
-                transform: car,
-                tint: [1.0, 1.0, 1.0, opacity],
-                pass: Pass::Decal,
-            });
+            d.instances.push(Instance { mesh, texture, transform: car, tint, pass: Pass::Decal });
         }
     }
 
@@ -755,7 +751,7 @@ impl VisualGpu {
         {
             let speed = f.speed_kmh().round().clamp(0.0, 999.0) as usize;
             let digits: Vec<char> = format!("{speed:>3}").chars().collect();
-            self.write(d, shell, &v.cells[bib::BACK..], &digits, 1.0);
+            self.write(d, shell, &v.cells[bib::BACK..], &digits, [1.0; 4]);
             let lit = (0..).zip(&v.display).filter(|&(index, _)| segment_lit(speed, index));
             let light = car_lights::digits(f).powf(1.0 / 2.2);
             for (corners, [red, green, blue, _]) in lit.flat_map(|(_, triangles)| triangles) {

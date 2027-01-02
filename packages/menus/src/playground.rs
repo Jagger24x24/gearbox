@@ -70,6 +70,21 @@ pub struct Track {
     /// How many laps a race has, on a track with laps.
     pub laps: Option<i32>,
     pub landmarks: Vec<Landmark>,
+    /// The author's run, on a track with clones to overtake.
+    pub author_run: Option<AuthorRun>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthorRun {
+    pub times: Vec<i32>,
+    pub clones: Vec<CloneStart>,
+}
+
+/// When a clone of the author's car sets off, in milliseconds, and how fast it drives the author's run.
+#[derive(Clone, Copy, Debug)]
+pub struct CloneStart {
+    pub offset: i32,
+    pub speed: f32,
 }
 
 /// Someone who drives here.
@@ -119,6 +134,10 @@ pub struct Rival {
     pub name: String,
     /// The tag of a club that they wear, or nothing.
     pub club_tag: String,
+    /// Where they are at home, like `World|Europe|France`.
+    pub zone: String,
+    /// Whether their car is on the track, and they don't only watch.
+    pub has_car: bool,
     /// Their best time, if they have one.
     pub best: Option<i32>,
     /// What they have passed in this race, and when.
@@ -239,6 +258,16 @@ pub enum Order {
     RemoveGhost {
         shown: u32,
     },
+    /// Show the next of the track's clones, by the number of this showing of it.
+    AddClone {
+        shown: u32,
+    },
+    /// Write something on the back of a clone, in this color.
+    LabelClone {
+        shown: u32,
+        text: String,
+        color: [f32; 3],
+    },
     /// Let the ghosts drive from this time on, or with the player again.
     StartGhosts(Option<i32>),
     /// Look at a ghost, or at the player again.
@@ -270,6 +299,8 @@ pub enum Order {
     RestartTrack,
     /// The race is over.
     Leave,
+    /// The rules say something in the chat.
+    Chat(String),
 }
 
 /// How long a race is on a track with laps.
@@ -322,6 +353,12 @@ pub struct Playground {
     track: String,
     pub screens: usize,
     is_loaded: bool,
+    /// Whether the player only watches the others on a server, and whom, by the server's number.
+    pub is_spectating: bool,
+    pub watched: Option<u8>,
+    author_run: Option<AuthorRun>,
+    /// When the author was closest to where the car is.
+    pub author_time: i32,
 }
 
 fn no_items() -> Value {
@@ -371,14 +408,30 @@ impl Playground {
             players,
             record: rules.record.clone(),
             opponent: rules.opponent.clone(),
+            author_run: rules.track.author_run.clone(),
+            author_time: 0,
             track: rules.track.uid.clone(),
             screens: rules.screens,
             is_loaded: false,
+            is_spectating: false,
+            watched: None,
         }
     }
 }
 
 impl Playground {
+    /// The record of the player at this computer.
+    pub fn first_player(&self) -> Option<u32> {
+        self.players.first().map(|player| player.record)
+    }
+
+    /// Whose car is on the screen.
+    fn shown_player(&self) -> Option<&Player> {
+        let is_watched =
+            |player: &&Player| player.rival.as_ref().is_some_and(|rival| Some(rival.number) == self.watched);
+        self.players.iter().find(is_watched).filter(|_| self.is_spectating)
+    }
+
     /// The best time on the track of the race.
     pub fn best_time(&self, map: &str) -> Option<i32> {
         self.record.as_ref().filter(|_| map == self.track)?.times.last().copied()
@@ -426,8 +479,21 @@ pub fn change_track(world: &mut World, rules: &Rules) {
     let Some(playground) = &mut world.playground else { return };
     (playground.landmarks, playground.track) = (landmarks, rules.track.uid.clone());
     (playground.record, playground.opponent) = (rules.record.clone(), rules.opponent.clone());
+    playground.author_run = rules.track.author_run.clone();
     (playground.is_loaded, playground.is_over) = (true, false);
     (playground.is_intro_over, playground.is_menu_open) = (false, false);
+}
+
+/// The track that the rules know.
+pub fn map(world: &World) -> Option<Object> {
+    world.field(*world.managers.get("Mode")?, "Map").object()
+}
+
+/// The clones as they are written in the map.
+pub fn clone_starts(author: &AuthorRun) -> Value {
+    const PRECISION: f32 = 1_000_000.0;
+    let start = |clone: &CloneStart| Value::Int2([clone.offset, (PRECISION / clone.speed).round() as i32]);
+    Value::list(author.clones.iter().map(start).collect())
 }
 
 pub fn laps(world: &World) -> Laps {
@@ -573,8 +639,6 @@ fn fill_managers(world: &mut World, own_server: Option<&Server>) {
         "App",
         &[
             ("CurrentServerInfo", server.clone()),
-            ("IsSpectator", Value::Bool(false)),
-            ("IsSpectatorClient", Value::Bool(false)),
             ("HoldLoadingScreen", Value::Bool(false)),
             ("SettingsUpdateDone", Value::Bool(true)),
             ("CurrentServerModeName", "".into()),
@@ -624,15 +688,11 @@ impl Player {
             _ => world.record("CUser", []),
         };
         if let Some(user) = user.object() {
-            let flag = format!("file://ZoneFlags/Path/{}", driver.zone);
             let facts = [
                 ("Name", Value::from(driver.name.as_str())),
                 ("DisplayName", driver.name.as_str().into()),
                 ("Login", format!("player{}", user.id).into()),
                 ("WebServicesUserId", driver.account.as_str().into()),
-                ("ZonePath", driver.zone.as_str().into()),
-                ("ZoneFlagUrl", flag.as_str().into()),
-                ("CountryFlagUrl", flag.as_str().into()),
                 ("IsFakeUser", Value::Bool(false)),
                 ("IsFirstPartyDisplayName", Value::Bool(false)),
                 ("Language", "en".into()),
@@ -647,6 +707,7 @@ impl Player {
             for (name, value) in facts {
                 world.set_field(user.id, name, value);
             }
+            world.set_zone(user.id, &driver.zone);
         }
         let score = world.record(
             "CSmScore",
@@ -701,9 +762,16 @@ pub fn context(world: &mut World, object: Object, name: &str) -> Option<Value> {
     let playground = world.playground.as_ref()?;
     let objects = |ids: Vec<u32>| Value::list(ids.into_iter().map(|id| world.object(id)).collect());
     let is_mode = object.class.as_str() == "CSmMode";
+    let watches = |player: &Player| world.field(player.record, "RequestsSpectate").is_true();
     let first = |player: Option<&Player>| player.map_or(Value::Null, |player| world.object(player.record));
     Some(match name {
         "PendingEvents" if is_mode => Value::list(playground.mode_events.iter().cloned().collect()),
+        "Players" | "Spectators" if is_mode => {
+            let wanted = playground.players.iter().filter(|player| watches(player) == (name == "Spectators"));
+            objects(wanted.map(|player| player.record).collect())
+        }
+        "IsSpectator" | "IsSpectatorClient" => Value::Bool(playground.is_spectating),
+        "GUIPlayer" if playground.is_spectating => first(playground.shown_player()),
         "Players" | "AllPlayers" => objects(playground.players.iter().map(|player| player.record).collect()),
         "Scores" => {
             objects(ranking(world).into_iter().map(|player| playground.players[player].score).collect())
@@ -719,7 +787,7 @@ pub fn context(world: &mut World, object: Object, name: &str) -> Option<Value> {
             let count = if name == "PlayersNbDead" { waiting } else { playground.players.len() - waiting };
             Value::Integer(count as i32)
         }
-        "Spectators" | "PlayersWaiting" => no_items(),
+        "PlayersWaiting" => no_items(),
         "MapLandmarks" => Value::list(playground.landmarks.clone()),
         "MapLoaded" => Value::Bool(playground.is_loaded),
         "GameTime" | "ArenaNow" => Value::Integer(world.now),
@@ -781,6 +849,12 @@ pub fn shows_scores(world: &World, screen: usize) -> bool {
     }
 }
 
+pub fn hides_chat(world: &World) -> bool {
+    let client = world.playground.as_ref().and_then(|playground| playground.players.first());
+    let client = client.and_then(|player| world.object(player.client).object());
+    client.is_some_and(|client| interface_value(world, client, "OverlayHideChat").is_true())
+}
+
 /// What a player sees: what their own script says, else what the rules say for them, else for everyone.
 fn interface_value(world: &World, object: Object, name: &str) -> Value {
     let owned = |id: u32| world.records.get(&id).and_then(|record| record.field(name)).cloned();
@@ -832,6 +906,10 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
                     order(world, Order::Follow(Some(shown)));
                 }
                 "Spectator_SetForcedTarget_Clear" => order(world, Order::Follow(None)),
+                "SendChat" => {
+                    let text = arguments.first().map(Value::text).unwrap_or_default();
+                    order(world, Order::Chat(text.to_string()));
+                }
                 _ => {}
             }
             Some(Value::Null)
@@ -846,12 +924,23 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
             let has_login = |player: &Player| {
                 world.field(id_of(Some(&world.field(player.record, "User"))), "Login").text() == login
             };
-            if let Some(other) = players.into_iter().position(has_login) {
-                order(world, Order::Watch { driver, other });
+            let Some(other) = players.into_iter().position(has_login) else { return Ok(Some(Value::Null)) };
+            order(world, Order::Watch { driver, other });
+            if let Some(playground) = &mut world.playground
+                && let Some(rival) = &playground.players[other].rival
+            {
+                playground.watched = Some(rival.number);
             }
             Some(Value::Null)
         }
         "CSmArenaClient" => Some(match name {
+            // The camera only ever follows one car.
+            "GetSpectatorCameraType" if is_watching(world) => {
+                Value::enumeration("ESpectatorCameraType::Follow")
+            }
+            "GetSpectatorTargetType" if is_watching(world) => {
+                Value::enumeration("ESpectatorTargetType::Single")
+            }
             "GetSpectatorCameraType" => Value::enumeration("ESpectatorCameraType::Replay"),
             "SetWantedSpectatorCameraType" | "MapList_Request" => Value::Null,
             "GetSpectatorTargetType" => Value::enumeration("ESpectatorTargetType::None"),
@@ -882,6 +971,20 @@ pub fn call(world: &mut World, object: Object, name: &str, arguments: &[Value]) 
         }),
         _ => None,
     })
+}
+
+fn is_watching(world: &World) -> bool {
+    world.playground.as_ref().is_some_and(|playground| playground.shown_player().is_some())
+}
+
+/// The rules and the pages each have an object for what a player sees, but share what they tie to it.
+pub fn keeper(world: &World, object: Object) -> Object {
+    if object.class.as_str() != "CUIConfig" {
+        return object;
+    }
+    let mut players = world.playground.iter().flat_map(|playground| &playground.players);
+    let player = players.find(|player| player.client == object.id);
+    player.and_then(|player| world.object(player.ui).object()).unwrap_or(object)
 }
 
 fn order(world: &mut World, order: Order) {
@@ -915,7 +1018,7 @@ fn call_mode(world: &mut World, name: &str, arguments: &[Value]) -> Result<Optio
             world.set_field(id, "StartTime", Value::Integer(start));
             world.set_field(id, "CurrentClan", Value::Integer(number(1)?));
             world.set_field(id, "SpawnStatus", Value::enumeration("ESpawnStatus::Spawning"));
-            world.set_field(id, "CurrentLapNumber", Value::Integer(1));
+            world.set_field(id, "CurrentLapNumber", Value::Integer(0));
             world.set_field(id, "HasFinishedRace", Value::Bool(false));
             if let Some(driver) = driver(world, arguments.first()) {
                 order(world, Order::Spawn { driver, start });
@@ -963,6 +1066,10 @@ fn call_mode(world: &mut World, name: &str, arguments: &[Value]) -> Result<Optio
             let score = id_of(Some(&field(world, "Score")));
             let list = name.rsplit("AsScore").next().unwrap_or_default();
             world.set_field(score, &format!("{list}Times"), times);
+        }
+        "Ghost_GetTimeClosestToPlayer" => {
+            let time = world.playground.as_ref().map_or(0, |playground| playground.author_time);
+            return Ok(Some(Value::Integer(time)));
         }
         "Ghost_RetrieveFromPlayer" => {
             let Some(driver) = driver(world, arguments.first()) else { return Ok(Some(Value::Null)) };
@@ -1077,10 +1184,22 @@ fn call_ghosts(world: &mut World, name: &str, arguments: &[Value]) -> Result<Val
             Value::Null
         }
         // The second car that waits at each checkpoint is only for a few modes.
-        "Ghost_AddWaypointSynced" | "Ghost_AddPhysicalized" => Value::Ident(0),
+        "Ghost_AddWaypointSynced" => Value::Ident(0),
+        "Ghost_AddPhysicalized" => {
+            let shown = world.new_id();
+            order(world, Order::AddClone { shown });
+            Value::Ident(shown)
+        }
+        "Ghost_SetDossard" => {
+            let shown = id_of(arguments.first());
+            let text = arguments.get(1).map(Value::text).unwrap_or_default().to_string();
+            let color = if let Some(Value::Vec3(color)) = arguments.get(2) { *color } else { [1.0; 3] };
+            order(world, Order::LabelClone { shown, text, color });
+            Value::Null
+        }
         "Ghost_IsVisible" => Value::Bool(true),
         "Ghost_IsReplayOver" => Value::Bool(false),
-        "Ghost_SetDossard" | "Ghost_SetMarker" | "Ghosts_SetMaxAlpha" | "Ghost_RemoveAll" => Value::Null,
+        "Ghost_SetMarker" | "Ghosts_SetMaxAlpha" | "Ghost_RemoveAll" => Value::Null,
         _ => world.miss(format!("CGhostManager.{name}()")),
     })
 }
@@ -1113,9 +1232,15 @@ fn call_files(world: &mut World, name: &str, arguments: &[Value]) -> Option<Valu
             world.tell_app("RecordUpdated", 0, &[("Ghost", ghost.unwrap_or(Value::Null))]);
             done(world, "CTaskResult", true, "Value", Value::Null)
         }
-        // How many laps somebody drove on a track is only known to the services.
+        // Only the tracks with clones have medals for laps.
         "Map_NadeoServices_GetZenCount" | "Map_NadeoServices_IncrZenCount" => {
-            done(world, "CTaskResult", false, "Value", Value::Null)
+            let has_medals = world.playground.as_ref()?.author_run.is_some();
+            let map = arguments.get(1).map(Value::text).unwrap_or_default();
+            if has_medals && name == "Map_NadeoServices_IncrZenCount" {
+                world.outside.count_lap(&map);
+            }
+            let laps = Value::Integer(world.outside.laps(&map) as i32);
+            done(world, "CTaskResult_Natural", has_medals, "Value", laps)
         }
         "Replay_Save" => {
             let task = tasks::new_task(world, "CTaskResult");
@@ -1154,7 +1279,10 @@ fn call_files(world: &mut World, name: &str, arguments: &[Value]) -> Option<Valu
         }
         // Only the services know what was voted, and there is no asking for it.
         "Map_NadeoServices_GetVote" => "".into(),
-        "Map_GetAuthorGhost" => Value::Null,
+        "Map_GetAuthorGhost" => {
+            let author = world.playground.as_ref()?.author_run.clone();
+            author.map_or(Value::Null, |author| ghost(world, "", times(&author.times)))
+        }
         _ => return None,
     })
 }
@@ -1173,11 +1301,66 @@ impl World {
         playground.players.retain(is_here);
         for player in gone {
             let user = self.field(player, "User");
-            self.tell_mode("OnPlayerRemoved", 0, &[("Player", Value::Null), ("User", user)]);
+            self.tell_mode(
+                "OnPlayerRemoved",
+                0,
+                &[("Player", Value::Null), ("User", user), ("PlayerWasDisconnected", Value::Bool(true))],
+            );
         }
         for rival in rivals {
             self.follow_rival(rival);
         }
+        self.follow_watched(rivals);
+    }
+
+    /// Watch somebody else when the car on the screen is gone.
+    fn follow_watched(&mut self, rivals: &[Rival]) {
+        let Some(playground) = &mut self.playground else { return };
+        let is_there = |number: u8| rivals.iter().any(|rival| rival.number == number && rival.has_car);
+        if playground.is_spectating && !playground.watched.is_some_and(is_there) {
+            playground.watched = rivals.iter().find(|rival| rival.has_car).map(|rival| rival.number);
+        }
+    }
+
+    /// Watch the next one whose car is on the track, or the one before.
+    pub fn watch_next(&mut self, goes_back: bool) {
+        let Some(playground) = &self.playground else { return };
+        let is_driving = |player: &&Player| *self.field(player.record, "SpawnStatus").text() != *"NotSpawned";
+        let driving = playground.players.iter().filter(is_driving);
+        let numbers: Vec<u8> =
+            driving.filter_map(|player| player.rival.as_ref()).map(|rival| rival.number).collect();
+        if numbers.is_empty() {
+            return;
+        }
+        let place = numbers.iter().position(|&number| Some(number) == playground.watched);
+        let step = if goes_back { numbers.len() - 1 } else { 1 };
+        let next = place.map_or(0, |place| (place + step) % numbers.len());
+        if let Some(playground) = &mut self.playground {
+            playground.watched = Some(numbers[next]);
+        }
+    }
+
+    /// Take the player's car off the track to watch the others, or let them drive again.
+    pub fn spectate(&mut self, is_spectating: bool) {
+        let Some(playground) = &mut self.playground else { return };
+        playground.is_spectating = is_spectating;
+        let Some(player) = playground.players.first().map(|player| player.record) else { return };
+        self.leave_seat(player, is_spectating);
+    }
+
+    /// The rules give a car to everybody who doesn't watch.
+    fn leave_seat(&mut self, player: u32, watches: bool) {
+        self.set_field(player, "RequestsSpectate", Value::Bool(watches));
+        if watches {
+            self.set_field(player, "SpawnStatus", Value::enumeration("ESpawnStatus::NotSpawned"));
+        }
+    }
+
+    fn set_zone(&mut self, user: u32, zone: &str) {
+        let flag = format!("file://ZoneFlags/Path/{zone}");
+        self.set_field(user, "ZonePath", zone.into());
+        self.set_field(user, "ZoneFlagUrl", flag.as_str().into());
+        self.set_field(user, "CountryFlagUrl", flag.as_str().into());
     }
 
     fn follow_rival(&mut self, rival: &Rival) {
@@ -1188,6 +1371,13 @@ impl World {
         let player = &playground.players[seat];
         let (record, score) = (player.record, player.score);
         let Some(Remote { best, told, .. }) = player.rival else { return };
+        let user = id_of(Some(&self.field(record, "User")));
+        if *self.field(user, "ZonePath").text() != *rival.zone {
+            self.set_zone(user, &rival.zone);
+        }
+        if self.field(record, "RequestsSpectate").is_true() == rival.has_car {
+            self.leave_seat(record, !rival.has_car);
+        }
         if rival.times.len() < told {
             for list in ["RaceWaypointTimes", "LapWaypointTimes", "CurrentLapWaypointTimes"] {
                 self.set_field(record, list, no_items());
@@ -1217,10 +1407,11 @@ impl World {
             name: rival.name.clone(),
             account,
             club_tag: rival.club_tag.clone(),
-            zone: "World".into(),
+            zone: rival.zone.clone(),
         };
         let Some(seat) = self.playground.as_ref().map(|playground| playground.players.len()) else { return };
         let mut player = Player::new(self, seat, &driver);
+        self.leave_seat(player.record, !rival.has_car);
         self.set_field(player.score, "BestRaceTimes", times(rival.best.as_slice()));
         // What they passed before is over.
         player.rival = Some(Remote { number: rival.number, best: rival.best, told: rival.times.len() });

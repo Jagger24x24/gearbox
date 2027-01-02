@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use gearbox_menus::{
-    Answer, Change, Content, Crossing, Driver, Landmark, LandmarkKind, Memory, Menus, Order, Outside, Owner,
-    Question, Rival, Rules, Run, Server, Shape, Track, Wish,
+    Answer, AuthorRun, Change, CloneStart, Content, Crossing, Driver, Landmark, LandmarkKind, Memory, Menus,
+    Order, Outside, Owner, Question, Rival, Rules, Run, Server, Shape, Track, Wish,
 };
 
 const EDGES: [f32; 2] = [160.0, 90.0];
@@ -18,6 +18,7 @@ const MODE: &str = "Modes/Test.Script.txt";
 struct Seen {
     log: Rc<RefCell<Vec<String>>>,
     asked: Rc<RefCell<Vec<Question>>>,
+    laps: Rc<RefCell<u32>>,
 }
 
 struct Fake {
@@ -56,6 +57,12 @@ impl Outside for Fake {
     }
     fn record(&self, map: &str) -> Option<i32> {
         (map == "abc").then_some(1150)
+    }
+    fn laps(&self, _: &str) -> u32 {
+        *self.seen.laps.borrow()
+    }
+    fn count_lap(&mut self, _: &str) {
+        *self.seen.laps.borrow_mut() += 1;
     }
     fn campaign_tracks(&self) -> Option<String> {
         let track =
@@ -228,6 +235,15 @@ fn race(script: &str) -> (Menus, Seen) {
 }
 
 fn race_with(script: &str, memory: Memory, server: Option<Server>) -> (Menus, Seen) {
+    race_on(script, memory, server, None)
+}
+
+fn race_on(
+    script: &str,
+    memory: Memory,
+    server: Option<Server>,
+    author_run: Option<AuthorRun>,
+) -> (Menus, Seen) {
     let seen = Seen::default();
     let fake = Fake { script: script.into(), seen: seen.clone(), answers: HashMap::new(), is_online: true };
     let mark = |kind| Landmark { kind, group: 0, position: [0.0; 3] };
@@ -236,7 +252,7 @@ fn race_with(script: &str, memory: Memory, server: Option<Server>) -> (Menus, Se
     let rules = Rules {
         script: MODE.into(),
         settings: Vec::new(),
-        track: Track { landmarks, ..Track::default() },
+        track: Track { landmarks, author_run, ..Track::default() },
         drivers: vec![driver],
         screens: 0,
         record: None,
@@ -259,9 +275,9 @@ main() {
             if (Event.Type == CSmModeEvent::EType::OnPlayerTriggersWaypoint) {
                 log("crossed "^Event.Player.User.Name^" "^Event.WaypointTime^" "^Event.IsFinish);
             } else if (Event.Type == CSmModeEvent::EType::OnPlayerAdded) {
-                log("came "^Event.Player.User.ClubTag^" "^Event.Player.User.Name^" "^Event.Player.Score.BestRaceTimes);
+                log("came "^Event.Player.User.ClubTag^" "^Event.Player.User.ZonePath^" "^Event.Player.User.Name^" "^Event.Player.Score.BestRaceTimes);
             } else if (Event.Type == CSmModeEvent::EType::OnPlayerRemoved) {
-                log("left "^Event.User.Name^" "^Players.count);
+                log("left "^Event.User.Name^" "^Event.PlayerWasDisconnected^" "^Players.count);
             }
         }
     }
@@ -271,6 +287,8 @@ main() {
         number: 3,
         name: "Guest".into(),
         club_tag: "TAG".into(),
+        zone: "World|Europe".into(),
+        has_car: true,
         best: Some(9000),
         times: times.into(),
         race_length: 2,
@@ -284,11 +302,11 @@ main() {
         race.advance(16 * (picture as i32 + 1), EDGES);
     }
     let expected = [
-        "came TAG Guest [9000]",
+        "came TAG World|Europe Guest [9000]",
         "crossed Guest 4000 False",
         "crossed Guest 8000 True",
         "crossed Guest 3000 False",
-        "left Guest 1",
+        "left Guest True 1",
     ];
     assert_eq!(*seen.log.borrow(), expected);
 }
@@ -347,6 +365,27 @@ main() {
         menus.advance(time, EDGES);
     }
     assert_eq!(*seen.log.borrow(), ["42"]);
+}
+
+#[test]
+fn a_track_with_clones_has_medals_for_laps() {
+    let script = r#"#RequireContext CSmMode
+main() {
+    declare metadata Boolean Nadeo_IsCloneEnabled for Map = False;
+    declare metadata Int2[] Race_AuthorClones for Map = [];
+    declare Before <=> DataFileMgr.Map_NadeoServices_GetZenCount(NullId, "track");
+    declare After <=> DataFileMgr.Map_NadeoServices_IncrZenCount(NullId, "track");
+    log(Nadeo_IsCloneEnabled ^ " " ^ Race_AuthorClones);
+    log(Before.HasSucceeded ^ " " ^ Before.Value ^ " " ^ After.Value);
+}"#;
+    let log = |author_run| {
+        let (mut race, seen) = race_on(script, Memory::new(Default::default()), None, author_run);
+        race.advance(16, EDGES);
+        seen.log.take()
+    };
+    let clones = vec![CloneStart { offset: -500, speed: 0.5 }];
+    assert_eq!(log(Some(AuthorRun { times: vec![1000], clones })), ["True [<-500, 2000000>]", "True 0 1"]);
+    assert_eq!(log(None), ["False []", "False 0 0"]);
 }
 
 #[test]

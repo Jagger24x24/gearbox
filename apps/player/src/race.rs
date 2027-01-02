@@ -413,6 +413,12 @@ impl Race {
         own.chain(self.companions.iter().flatten()).filter_map(move |run| Some((&**run, run.frame(now?)?)))
     }
 
+    /// The time of the picture, which is between two ticks.
+    pub fn shown_ms(&self) -> f32 {
+        let last = self.frames.last().map_or(0.0, |frame| frame.race_ms as f32);
+        self.replay_ms.unwrap_or(last - 10.0 * (1.0 - self.between_ticks()))
+    }
+
     /// The car as it stands at the start.
     pub fn start_frame(&self) -> Frame {
         self.recording.run[0]

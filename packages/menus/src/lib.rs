@@ -28,8 +28,8 @@ pub use gearbox_maniascript::library::translate_with;
 pub use control::Fit;
 pub use draw::{Area, Drawn, Line, Picture, Shape};
 pub use playground::{
-    Crossing, Driver, Label, Landmark, LandmarkKind, Laps, Motion, OPPONENT, Order, Rival, Rules, Run,
-    Server, Source, Special, Track, read_settings,
+    AuthorRun, CloneStart, Crossing, Driver, Label, Landmark, LandmarkKind, Laps, Motion, OPPONENT, Order,
+    Rival, Rules, Run, Server, Source, Special, Track, read_settings,
 };
 pub use questions::{Questions, names, read};
 pub use settings::{Binding, Change, Owner};
@@ -117,6 +117,12 @@ pub trait Outside {
     fn record(&self, _map: &str) -> Option<i32> {
         None
     }
+    /// How many laps the player has finished on a track, by its id.
+    fn laps(&self, _map: &str) -> u32 {
+        0
+    }
+    /// The player finished another lap.
+    fn count_lap(&mut self, _map: &str) {}
     /// The tracks of the campaigns that come with the game, as a JSON list, if they are needed because
     /// the services can't be asked.
     fn campaign_tracks(&self) -> Option<String> {
@@ -213,6 +219,7 @@ impl Menus {
         world.playground = Some(Playground::new(&mut world, rules));
         let mut menus = Self::empty(world, memory);
         menus.share_screen(rules.screens);
+        menus.tie_clones(&rules.track);
         // The last setting with a name counts, so these take the place of those in the script.
         let settings = rules.settings.iter().map(|(name, value)| format!("#Setting {name} {value}\n"));
         menus.mode = Some(menus.start("Mode", &rules.script, settings.collect())?);
@@ -225,6 +232,29 @@ impl Menus {
     /// Go on with the race on another track, which the rules asked for with [`Order::NextTrack`].
     pub fn change_track(&mut self, rules: &Rules) {
         playground::change_track(&mut self.world, rules);
+        self.tie_clones(&rules.track);
+    }
+
+    /// The scripts find on the map which cars are to be overtaken.
+    fn tie_clones(&self, track: &Track) {
+        let Some(author) = &track.author_run else { return };
+        let Some(map) = playground::map(&self.world) else { return };
+        let mut attached = self.attached.borrow_mut();
+        attached.set(map, "Nadeo_IsCloneEnabled", Value::Bool(true));
+        attached.set(map, "Race_AuthorClones", playground::clone_starts(author));
+    }
+
+    /// When the author was closest to where the car is, which the rules ask for to rank the clones.
+    pub fn follow_author(&mut self, time: i32) {
+        if let Some(race) = &mut self.world.playground {
+            race.author_time = time;
+        }
+    }
+
+    /// The number that the rules put on the back of the player's car.
+    pub fn rank_on_car(&self) -> String {
+        let player = self.world.playground.as_ref().and_then(playground::Playground::first_player);
+        player.map(|player| self.world.field(player, "Dossard_Number").text().to_string()).unwrap_or_default()
     }
 
     /// Over how many laps the rules want the race.
@@ -398,6 +428,26 @@ impl Menus {
     /// Everybody else who is on the server now.
     pub fn follow_rivals(&mut self, rivals: &[Rival]) {
         self.world.follow_rivals(rivals);
+    }
+
+    /// Whether the player only watches the others on a server.
+    pub fn is_spectating(&self) -> bool {
+        self.world.playground.as_ref().is_some_and(|race| race.is_spectating)
+    }
+
+    /// Whom they watch, by the server's number.
+    pub fn watched(&self) -> Option<u8> {
+        self.world.playground.as_ref().filter(|race| race.is_spectating)?.watched
+    }
+
+    /// Watch the next one, or the one before.
+    pub fn watch_next(&mut self, goes_back: bool) {
+        self.world.watch_next(goes_back);
+    }
+
+    /// Whether the rules want no chat on the screen.
+    pub fn hides_chat(&self) -> bool {
+        playground::hides_chat(&self.world)
     }
 
     /// A driver crossed a landmark, by its number, this long after the start.

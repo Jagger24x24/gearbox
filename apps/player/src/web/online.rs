@@ -36,7 +36,7 @@ pub fn ask_room(_: &str) -> Result<Room> {
 pub struct Online(std::convert::Infallible);
 
 impl Online {
-    pub fn join(_: &str, _: &str, _: &Path) -> Result<Self> {
+    pub fn join(_: &str, _: &str, _: String, _: &Path) -> Result<Self> {
         bail!("a browser can't join a server")
     }
 
@@ -44,7 +44,7 @@ impl Online {
         bail!("a browser can't join a room")
     }
 
-    pub fn host(_: &Path, _: &str, _: &Path, _: Guests) -> Result<Self> {
+    pub fn host(_: &Path, _: &str, _: String, _: &Path, _: Guests) -> Result<Self> {
         bail!("a browser can't open a server")
     }
 
@@ -69,6 +69,14 @@ impl Online {
     }
 
     pub fn is_corrected(&self) -> bool {
+        match self.0 {}
+    }
+
+    pub fn say(&self, _: String) {
+        match self.0 {}
+    }
+
+    pub fn watch(&mut self, _: bool) {
         match self.0 {}
     }
 

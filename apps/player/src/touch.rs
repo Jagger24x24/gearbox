@@ -41,6 +41,7 @@ pub enum Control {
     Pause,
     Openplanet,
     Keyboard,
+    Chat,
 }
 
 /// What is on the screen besides the controls.
@@ -48,6 +49,8 @@ pub enum Control {
 pub struct Shown {
     pub is_driving: bool,
     pub has_plugins: bool,
+    /// Whether there are others to talk to.
+    pub has_chat: bool,
     /// Whether Openplanet's menus are open.
     pub overlay: bool,
     /// Whether a controller drives.
@@ -55,7 +58,7 @@ pub struct Shown {
 }
 
 impl Control {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Steering,
         Self::Accelerate,
         Self::Brake,
@@ -65,12 +68,14 @@ impl Control {
         Self::Pause,
         Self::Openplanet,
         Self::Keyboard,
+        Self::Chat,
     ];
 
     fn is_shown(self, shown: Shown) -> bool {
         match self {
             // Openplanet's own bar closes it, and the keyboard comes with its fields.
             Self::Openplanet => shown.has_plugins && !shown.overlay,
+            Self::Chat => shown.is_driving && shown.has_chat && !shown.overlay,
             Self::Keyboard => !shown.is_driving && !shown.overlay,
             _ => shown.is_driving && !shown.overlay && !shown.has_controller,
         }
@@ -87,7 +92,8 @@ impl Control {
             Self::Camera => [right - 57.0, 77.0 - top, 32.0, 11.0],
             Self::Pause => [right - 22.0, 77.0 - top, 32.0, 11.0],
             Self::Openplanet => [29.0 - right, top - 14.0, 40.0, 11.0],
-            Self::Keyboard => [70.0 - right, top - 14.0, 36.0, 11.0],
+            // It has the place of the keyboard, which isn't there during a race.
+            Self::Keyboard | Self::Chat => [70.0 - right, top - 14.0, 36.0, 11.0],
         }
     }
 
@@ -106,7 +112,7 @@ impl Control {
             Self::Restart => Action::GiveUp,
             Self::Camera => Action::NextCamera,
             Self::Pause => return Some(Button::Start),
-            Self::Steering | Self::Openplanet | Self::Keyboard => return None,
+            Self::Steering | Self::Openplanet | Self::Keyboard | Self::Chat => return None,
         };
         bindings.of(action).first().copied()
     }
@@ -120,6 +126,7 @@ impl Control {
             Self::Pause => "PAUSE",
             Self::Openplanet => "OPENPLANET",
             Self::Keyboard => "KEYBOARD",
+            Self::Chat => "CHAT",
         }
     }
 }
@@ -386,7 +393,7 @@ mod tests {
 
     const EDGES: [f32; 2] = [195.0, 90.0];
     const DRIVING: Shown =
-        Shown { is_driving: true, has_plugins: true, overlay: false, has_controller: false };
+        Shown { is_driving: true, has_plugins: true, has_chat: false, overlay: false, has_controller: false };
     const OUTSIDE: [f32; 2] = [0.0, 0.0];
 
     fn middle(control: Control) -> [f32; 2] {
@@ -470,6 +477,10 @@ mod tests {
     fn the_buttons_do_not_overlap() {
         for (number, one) in Control::ALL.into_iter().enumerate() {
             for other in Control::ALL.into_iter().skip(number + 1) {
+                // Chat is only there while driving, and the keyboard only when not.
+                if (one, other) == (Control::Keyboard, Control::Chat) {
+                    continue;
+                }
                 let ([x, y, width, height], [left, up, wide, high]) = (one.area(EDGES), other.area(EDGES));
                 let is_apart =
                     (x - left).abs() >= (width + wide) / 2.0 || (y - up).abs() >= (height + high) / 2.0;

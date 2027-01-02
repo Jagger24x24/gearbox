@@ -17,6 +17,10 @@ pub trait Host {
     fn set(&mut self, object: Object, name: Symbol, value: Value) -> Result<()>;
     fn call(&mut self, object: Object, name: Symbol, arguments: &[Value]) -> Result<Value>;
     fn is(&self, object: Object, class: Symbol) -> bool;
+    /// The object that keeps the variables which scripts tie to this one.
+    fn keeper(&self, object: Object) -> Object {
+        object
+    }
     fn log(&mut self, message: &str);
     /// Seconds to add to the time of the world for the time on the wall.
     fn clock_offset(&self) -> i64;
@@ -517,7 +521,7 @@ impl Machine {
                 self.stack[base + slot] = value;
             }
             Operation::Attach { slot, name, kind, is_persistent, skip } => {
-                let owner = self.pop()?.object().unwrap_or(self.this);
+                let owner = host.keeper(self.pop()?.object().unwrap_or(self.this));
                 let is_new = self.attach(host, base + slot, owner, *name, kind, *is_persistent)?;
                 if !is_new {
                     self.jump(*skip);

@@ -49,6 +49,10 @@ const OUTRO_MS: u32 = 3000;
 const LONGEST_MESSAGE: usize = 1 << 16;
 /// How long somebody may take to say who they are.
 const JOIN_PATIENCE: Duration = Duration::from_secs(10);
+/// How many letters somebody may say at once, and how soon again.
+pub const LONGEST_CHAT: usize = 150;
+const CHAT_PAUSE: Duration = Duration::from_millis(500);
+const LONGEST_ZONE: usize = 100;
 
 enum Order {
     Play(Vec<u8>),
@@ -63,6 +67,8 @@ pub struct Known {
     pub name: String,
     /// The tag of a club that they wear, or nothing.
     pub club_tag: String,
+    /// Where they are at home, like `World|Europe|France`.
+    pub zone: String,
 }
 
 /// A server that somebody else's program looks after.
@@ -277,6 +283,17 @@ impl Racer {
     }
 }
 
+/// What somebody said, without what could disturb the others, or nothing.
+fn clean(text: &str) -> Option<String> {
+    let letters: String = text.chars().filter(|letter| !letter.is_control()).take(LONGEST_CHAT).collect();
+    Some(letters.trim().to_string()).filter(|text| !text.is_empty())
+}
+
+fn is_zone(zone: &str) -> bool {
+    let is_in_world = zone.strip_prefix("World").is_some_and(|rest| rest.is_empty() || rest.starts_with('|'));
+    is_in_world && zone.len() <= LONGEST_ZONE && !zone.contains(char::is_control)
+}
+
 struct Guest {
     line: Line,
     sequence: Sequence,
@@ -289,6 +306,11 @@ struct Guest {
     address: Option<SocketAddr>,
     name: Option<String>,
     racer: Option<Racer>,
+    /// Whether they watch the others, with their own car off the track.
+    is_watching: bool,
+    /// What they say about their home, if the server doesn't know better.
+    zone: Option<String>,
+    spoke: Option<Instant>,
     best_ms: Option<u32>,
     is_gone: bool,
 }
@@ -312,8 +334,11 @@ impl Guest {
         let number = self.seat.player;
         let player = Player { number, name: name.clone() };
         let player = message::player(&player, account, Ipv4Addr::UNSPECIFIED, 0);
-        let tag = self.known.as_ref().map(|known| &known.club_tag).filter(|tag| !tag.is_empty());
-        tag.map(|tag| message::club_tag(number, tag)).into_iter().chain([player]).collect()
+        let known = self.known.as_ref();
+        let tag = known.map(|known| (Form::ClubTag, &known.club_tag));
+        let zone = known.map(|known| &known.zone).or(self.zone.as_ref()).map(|zone| (Form::Zone, zone));
+        let told = tag.into_iter().chain(zone).filter(|(_, text)| !text.is_empty());
+        told.map(|(form, text)| message::text_of(form, number, text)).chain([player]).collect()
     }
 }
 
@@ -434,6 +459,9 @@ impl Hall {
                 address: None,
                 name: None,
                 racer: None,
+                is_watching: false,
+                zone: None,
+                spoke: None,
                 best_ms: None,
                 is_gone: false,
             });
@@ -454,10 +482,48 @@ impl Hall {
                     Form::Connection => self.hear_connection(place, &packet.body),
                     Form::Admin => self.hear_admin(place, &packet.body),
                     Form::Map if message::wants_map(&packet) => self.send_map(place),
+                    Form::Chat => self.pass_on_chat(place, &packet.body),
+                    Form::Zone => self.hear_zone(place, &packet.body),
+                    Form::Watching => self.let_watch(place, packet.body == [1]),
                     _ => {}
                 }
             }
         }
+    }
+
+    /// Tell everybody what somebody said. They can't speak for others.
+    fn pass_on_chat(&mut self, place: usize, body: &[u8]) {
+        let guest = &mut self.guests[place];
+        let is_hasty = guest.spoke.is_some_and(|last| last.elapsed() < CHAT_PAUSE);
+        let text = message::read_text_of(body).and_then(|(_, text)| clean(text));
+        let Some(text) = text.filter(|_| guest.name.is_some() && !is_hasty) else { return };
+        guest.spoke = Some(Instant::now());
+        let said = message::text_of(Form::Chat, guest.seat.player, &text);
+        self.tell_everybody(&said);
+    }
+
+    fn hear_zone(&mut self, place: usize, body: &[u8]) {
+        let guest = &mut self.guests[place];
+        let is_open = guest.name.is_some() && guest.known.is_none() && guest.zone.is_none();
+        let zone = message::read_text_of(body).map(|(_, zone)| zone);
+        let Some(zone) = zone.filter(|zone| is_open && is_zone(zone)) else { return };
+        guest.zone = Some(zone.to_string());
+        let told = message::text_of(Form::Zone, guest.seat.player, zone);
+        self.tell_everybody(&told);
+    }
+
+    fn let_watch(&mut self, place: usize, is_watching: bool) {
+        let now = self.now();
+        let guest = &mut self.guests[place];
+        let comes_back = std::mem::replace(&mut guest.is_watching, is_watching) && !is_watching;
+        if let (true, Some(racer), Some(track)) = (comes_back, &mut guest.racer, &self.track) {
+            racer.place(track, now);
+        }
+    }
+
+    fn tell_everybody(&mut self, packet: &Packet) {
+        let known = self.guests.iter_mut().filter(|guest| guest.name.is_some());
+        known.for_each(|guest| guest.send(&self.secret, packet));
     }
 
     fn hear_connection(&mut self, place: usize, body: &[u8]) {
@@ -499,8 +565,9 @@ impl Hall {
         let guest = &mut self.guests[place];
         guest.name = Some(guest.known.as_ref().map_or(player.name, |known| known.name.clone()));
         self.introduce(place);
+        // Even before there is a track, this tells a client that the server is one of ours.
+        self.tell_standings();
         self.tell_game(place);
-        self.note_attendance();
     }
 
     /// Tell a new player of everybody, and everybody of them.
@@ -594,7 +661,7 @@ impl Hall {
         let Some(track) = &self.track else { return Vec::new() };
         let mut all = Vec::new();
         let mut is_record = false;
-        for guest in &mut self.guests {
+        for guest in self.guests.iter_mut().filter(|guest| !guest.is_watching) {
             let Some(racer) = &mut guest.racer else { continue };
             let player = guest.seat.player;
             all.extend(racer.advance(track, now).into_iter().map(|time_ms| Passed { player, time_ms }));
@@ -615,9 +682,7 @@ impl Hall {
         let known = self.guests.iter().filter(|guest| guest.name.is_some());
         let standings: Vec<_> =
             known.map(|guest| Standing { player: guest.seat.player, best_ms: guest.best_ms }).collect();
-        let packet = message::standings(&standings);
-        let known = self.guests.iter_mut().filter(|guest| guest.name.is_some());
-        known.for_each(|guest| guest.send(&self.secret, &packet));
+        self.tell_everybody(&message::standings(&standings));
     }
 
     fn note_attendance(&self) {
@@ -634,7 +699,7 @@ impl Hall {
     fn tell_race(&mut self, passed: &[Passed]) {
         let Some(track) = &self.track else { return };
         let see = |guest: &Guest| {
-            let racer = guest.racer.as_ref()?;
+            let racer = guest.racer.as_ref().filter(|_| !guest.is_watching)?;
             let car = Car::of(&racer.session, racer.placed);
             Some(Sighting { driver: guest.seat.player, time: racer.next(), car })
         };
@@ -715,7 +780,11 @@ mod tests {
         let ticket = random_account();
         let known = ticket.clone();
         let server = open_server_for(Some(Box::new(move |account| {
-            (account == known).then(|| Known { name: "Ann".into(), club_tag: "TAG".into() })
+            (account == known).then(|| Known {
+                name: "Ann".into(),
+                club_tag: "TAG".into(),
+                zone: "World|Europe".into(),
+            })
         })));
         let enter = |account: String| {
             let address = format!("127.0.0.1:{}", server.port);
@@ -731,16 +800,17 @@ mod tests {
         let ann = enter(ticket.clone());
         let begin = Instant::now();
         let mut heard = Vec::new();
-        while heard.len() < 3 && begin.elapsed() < Duration::from_secs(5) {
+        while heard.len() < 4 && begin.elapsed() < Duration::from_secs(5) {
             heard.extend(ann.events().into_iter().filter_map(|event| match event {
                 Event::Player(player) => Some(player.name),
                 Event::ClubTag { tag, .. } => Some(tag),
+                Event::Zone { zone, .. } => Some(zone),
                 _ => None,
             }));
             thread::sleep(PAUSE);
         }
         // The first is what the client calls itself.
-        assert_eq!(heard, ["Ben", "TAG", "Ann"]);
+        assert_eq!(heard, ["Ben", "TAG", "World|Europe", "Ann"]);
         assert_eq!(server.attendance().visitors, [Visitor { account: ticket, best_ms: None }]);
         let stranger = enter(random_account());
         let begin = Instant::now();
@@ -751,6 +821,35 @@ mod tests {
             thread::sleep(PAUSE);
         }
         panic!("a stranger came in");
+    }
+
+    #[test]
+    fn everybody_hears_what_is_said_and_who_is_from_where() {
+        let server = open_server();
+        let first = join(&server, "First");
+        hears_of(&first, &["First"]);
+        let second = join(&server, "Second");
+        hears_of(&second, &["First", "Second"]);
+        // The first standings tell them that they may speak.
+        hears_of(&first, &["Second"]);
+        thread::sleep(100 * PAUSE);
+        first.tell_zone("Mars".into());
+        first.tell_zone("World|Europe|France".into());
+        first.say(" \n ".into());
+        first.say(format!("Hello\n{}", "!".repeat(LONGEST_CHAT)));
+        first.say("too soon".into());
+        let begin = Instant::now();
+        let mut heard = Vec::new();
+        while heard.len() < 2 && begin.elapsed() < Duration::from_secs(5) {
+            heard.extend(second.events().into_iter().filter_map(|event| match event {
+                Event::Zone { zone, .. } => Some(zone),
+                Event::Chat { text, .. } => Some(text),
+                _ => None,
+            }));
+            thread::sleep(PAUSE);
+        }
+        let said = format!("Hello{}", "!".repeat(LONGEST_CHAT - 5));
+        assert_eq!(heard, ["World|Europe|France".to_string(), said]);
     }
 
     #[test]

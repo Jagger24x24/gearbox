@@ -40,6 +40,16 @@ pub enum Event {
         player: u8,
         tag: String,
     },
+    /// In which zone a player is at home.
+    Zone {
+        player: u8,
+        zone: String,
+    },
+    /// A player says something to everybody.
+    Chat {
+        player: u8,
+        text: String,
+    },
     /// Our race starts at this time of the server's clock.
     Start(u32),
     Cars(Vec<Sighting>),
@@ -52,7 +62,13 @@ pub enum Event {
 
 enum Command {
     Loaded,
-    Drive { first: u32, ticks: Vec<Tick> },
+    Drive {
+        first: u32,
+        ticks: Vec<Tick>,
+    },
+    /// Something that only our own servers understand.
+    Tell(Form, String),
+    Watch(bool),
 }
 
 /// A place on a server, until it is dropped.
@@ -133,6 +149,21 @@ impl Client {
     pub fn drive(&self, first: u32, ticks: Vec<Tick>) {
         let _ = self.commands.send(Command::Drive { first, ticks });
     }
+
+    /// Say something to everybody. The game's own servers don't hear it.
+    pub fn say(&self, text: String) {
+        let _ = self.commands.send(Command::Tell(Form::Chat, text));
+    }
+
+    /// Tell where we are at home, once the server has told of its standings.
+    pub fn tell_zone(&self, zone: String) {
+        let _ = self.commands.send(Command::Tell(Form::Zone, zone));
+    }
+
+    /// Take the car off the track to watch the others, or drive again.
+    pub fn watch(&self, is_watching: bool) {
+        let _ = self.commands.send(Command::Watch(is_watching));
+    }
 }
 
 /// Connect as soon as the server lets anybody in.
@@ -189,6 +220,8 @@ struct Visit {
     clock: Arc<Mutex<Clock>>,
     seat: Option<Seat>,
     is_connected: bool,
+    /// Whether the server is one of ours, which tell standings.
+    is_ours: bool,
     knocked: Option<Instant>,
     asked: Option<Instant>,
     game: Option<Game>,
@@ -211,6 +244,7 @@ impl Visit {
             clock,
             seat: None,
             is_connected: false,
+            is_ours: false,
             knocked: None,
             asked: None,
             game: None,
@@ -280,7 +314,17 @@ impl Visit {
                 self.link.throw(&message::inputs(seat.player, game.race, &inputs::write(first, last)));
                 Ok(())
             }
+            Command::Tell(form, text) => {
+                let Some(seat) = self.seat else { return Ok(()) };
+                self.send_to_ours(&message::text_of(form, seat.player, &text))
+            }
+            Command::Watch(is_watching) => self.send_to_ours(&message::watching(is_watching)),
         }
+    }
+
+    /// The game's own servers could take what they don't know for an attack.
+    fn send_to_ours(&mut self, packet: &Packet) -> Result<()> {
+        if self.is_ours { self.link.send(packet) } else { Ok(()) }
     }
 
     fn advance(&mut self, progress: Progress) -> Result<()> {
@@ -324,11 +368,18 @@ impl Visit {
                 }
             }
             Form::Cars => self.see_cars(packet)?,
-            Form::Standings => self.tell(Event::Standings(message::read_standings(&packet.body))),
-            Form::ClubTag => {
-                if let Some((player, tag)) = message::read_club_tag(&packet.body) {
-                    self.tell(Event::ClubTag { player, tag: tag.into() });
-                }
+            Form::Standings => {
+                self.is_ours = true;
+                self.tell(Event::Standings(message::read_standings(&packet.body)));
+            }
+            form @ (Form::ClubTag | Form::Zone | Form::Chat) => {
+                let Some((player, text)) = message::read_text_of(&packet.body) else { return Ok(()) };
+                let text = text.to_string();
+                self.tell(match form {
+                    Form::ClubTag => Event::ClubTag { player, tag: text },
+                    Form::Zone => Event::Zone { player, zone: text },
+                    _ => Event::Chat { player, text },
+                });
             }
             _ => {}
         }

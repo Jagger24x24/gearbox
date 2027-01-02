@@ -154,13 +154,21 @@ pub fn channel(server: &Server, room: &str) -> Option<Value> {
     }))
 }
 
-/// What a room plays in each hour of the week, which here is always the same.
+/// The parts of a day in the schedule of a room, which the scripts call hours but are half as long.
+const PARTS_OF_A_DAY: usize = 48;
+
+/// What a room plays at each time of the week, which here is always the same.
 pub fn schedule(server: &Server, room: &str) -> Option<Value> {
     let plan = plan(server, room)?;
     let program = json!({ "id": 1, "name": plan.name, "maps": plan.tracks, "mediaUrl": "", "channel": true });
-    let hours: Vec<Value> = (0..24).map(|hour| json!({ "hour": hour, "program": program })).collect();
+    Some(week_of(&program))
+}
+
+fn week_of(program: &Value) -> Value {
+    let hours: Vec<Value> =
+        (0..PARTS_OF_A_DAY).map(|hour| json!({ "hour": hour, "program": program })).collect();
     let days: Vec<Value> = (0..7).map(|day| json!({ "day": day, "hours": hours })).collect();
-    Some(json!({ "days": days }))
+    json!({ "days": days })
 }
 
 /// The script's request to join a room, which this answers with a link for the player to follow.
@@ -205,7 +213,7 @@ impl Rooms {
     /// Let a player into a room, and tell them where it is and the ticket for it.
     pub fn join(&self, server: &Server, room: &str, account: &str) -> Result<Value> {
         let player = server.store.player(account).context("there is no such player")?;
-        let known = Known { club_tag: server.tag_of(&player).into(), name: player.name };
+        let known = Known { club_tag: server.tag_of(&player).into(), name: player.name, zone: player.zone };
         let mut open = self.open();
         if let Some(room) = open.get_mut(room) {
             room.busy = Instant::now();
@@ -361,6 +369,17 @@ mod tests {
     use crate::server::check::Referee;
     use crate::server::cups::Cups;
     use crate::server::store::{self, Store};
+
+    #[test]
+    fn a_day_has_a_program_for_each_half_hour() {
+        let week = week_of(&json!({ "name": "Season" }));
+        let days = week["days"].as_array().unwrap();
+        assert_eq!(days.len(), 7);
+        for day in days {
+            assert_eq!(day["hours"].as_array().unwrap().len(), 48);
+            assert_eq!(day["hours"][47]["program"]["name"], "Season");
+        }
+    }
     use crate::server::tracks::Tracks;
 
     const PORT: u16 = 28_340;

@@ -170,6 +170,16 @@ impl Outside for Files {
         i32::try_from(*self.best.borrow().get(map)?).ok()
     }
 
+    fn laps(&self, map: &str) -> u32 {
+        best::laps(map)
+    }
+
+    fn count_lap(&mut self, map: &str) {
+        if let Err(error) = best::count_lap(map) {
+            gearbox_platform::log!("laps: {error:#}");
+        }
+    }
+
     fn campaign_tracks(&self) -> Option<String> {
         self.campaign_tracks.clone()
     }
@@ -659,7 +669,7 @@ fn ask_account(files: &GameFiles, [name, region]: &[String; 2]) -> Pending<Servi
 }
 
 /// As the scripts know it, like `World|Europe|France`.
-fn zone_of(region: &str) -> String {
+pub fn zone_of(region: &str) -> String {
     format!("World|{region}")
 }
 

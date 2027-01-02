@@ -76,6 +76,7 @@ impl Search {
 struct Other {
     name: Option<String>,
     club_tag: String,
+    zone: Option<String>,
     best_ms: Option<u32>,
     sightings: VecDeque<Sighting>,
     /// How often the car was put at the start, and what it passed since then.
@@ -84,6 +85,13 @@ struct Other {
     placed_at: u32,
     times: Vec<u32>,
     shown: Option<Frame>,
+}
+
+impl Other {
+    /// Whether their car is on the track, by the server's clock.
+    fn has_car(&self, now: f64) -> bool {
+        self.sightings.back().is_some_and(|last| now - f64::from(last.time) <= GONE_AFTER_MS)
+    }
 }
 
 /// Where the game's dedicated server belongs, if somebody wants to play with it.
@@ -144,6 +152,9 @@ pub struct Online {
     client: Client,
     /// The server, if it is ours.
     server: Option<Host>,
+    /// Where this player is at home, until the server was told.
+    zone: Option<String>,
+    is_watching: bool,
     me: u8,
     others: BTreeMap<u8, Other>,
     /// When the current race starts, by the server's clock.
@@ -158,9 +169,9 @@ pub struct Online {
 
 impl Online {
     /// Join in the background.
-    pub fn join(address: &str, name: &str, packs: &Path) -> Result<Self> {
+    pub fn join(address: &str, name: &str, zone: String, packs: &Path) -> Result<Self> {
         let client = Client::join(address.to_string(), name.to_string(), packs.to_path_buf());
-        Ok(Self::with(client, None))
+        Ok(Self { zone: Some(zone), ..Self::with(client, None) })
     }
 
     /// Come into a room in the background.
@@ -170,7 +181,7 @@ impl Online {
     }
 
     /// Open a server on this computer, and join it.
-    pub fn host(map: &Path, name: &str, packs: &Path, guests: Guests) -> Result<Self> {
+    pub fn host(map: &Path, name: &str, zone: String, packs: &Path, guests: Guests) -> Result<Self> {
         let map = fs::read(map).with_context(|| map.display().to_string())?;
         let (name, packs) = (name.to_string(), packs.to_path_buf());
         let here = |port: u16| format!("127.0.0.1:{port}");
@@ -184,13 +195,15 @@ impl Online {
                 (Client::join_soon(here(server.port), name, packs), Host::Game(server))
             }
         };
-        Ok(Self::with(client, Some(host)))
+        Ok(Self { zone: Some(zone), ..Self::with(client, Some(host)) })
     }
 
     fn with(client: Client, server: Option<Host>) -> Self {
         Self {
             client,
             server,
+            zone: None,
+            is_watching: false,
             me: 0,
             others: BTreeMap::new(),
             start: None,
@@ -236,6 +249,11 @@ impl Online {
                     self.others.entry(player.number).or_default().name = Some(player.name);
                 }
                 Event::ClubTag { player, tag } => self.others.entry(player).or_default().club_tag = tag,
+                Event::Zone { player, zone } => self.others.entry(player).or_default().zone = Some(zone),
+                Event::Chat { player, text } => {
+                    let name = self.others.get(&player).and_then(|other| other.name.clone());
+                    news.push(News::Chat { name: name.unwrap_or_default(), text });
+                }
                 Event::Start(start) => {
                     (self.start, self.starts_now) = (Some(start), true);
                     (self.is_corrected, self.wants_restart, self.restart_at) = (false, false, None);
@@ -244,6 +262,9 @@ impl Online {
                 Event::Cars(cars) => cars.into_iter().for_each(|car| self.see(car, race.as_deref_mut())),
                 Event::Passed(passed) => self.pass(passed.player, passed.time_ms, race.as_deref_mut()),
                 Event::Standings(standings) => {
+                    if let Some(zone) = self.zone.take() {
+                        self.client.tell_zone(zone);
+                    }
                     self.others.retain(|number, _| standings.iter().any(|known| known.player == *number));
                     for standing in standings {
                         self.others.entry(standing.player).or_default().best_ms = standing.best_ms;
@@ -315,6 +336,19 @@ impl Online {
         self.is_corrected
     }
 
+    /// Say something to everybody, who then hear it from the server, as this player does.
+    pub fn say(&self, text: String) {
+        self.client.say(text);
+    }
+
+    /// Take the own car off the track to watch the others, or let it drive again.
+    pub fn watch(&mut self, is_watching: bool) {
+        if self.is_watching != is_watching {
+            self.is_watching = is_watching;
+            self.client.watch(is_watching);
+        }
+    }
+
     pub fn restart(&mut self) {
         self.wants_restart = true;
     }
@@ -371,12 +405,15 @@ impl Online {
     /// Everybody else, as the game's scripts want to know them.
     pub fn others(&self, race: &Race) -> Vec<gearbox_menus::Rival> {
         let race_length = race.lines_to_finish();
+        let now = self.client.now();
         let others = self.others.iter().filter(|(number, _)| **number != self.me);
         let rival = |(&number, other): (&u8, &Other)| {
             Some(gearbox_menus::Rival {
                 number,
                 name: other.name.clone()?,
                 club_tag: other.club_tag.clone(),
+                zone: other.zone.clone().unwrap_or_else(|| "World".into()),
+                has_car: now.is_some_and(|now| other.has_car(now)),
                 best: other.best_ms.map(|time| time as i32),
                 times: other.times.iter().map(|&time| time as i32).collect(),
                 race_length,
@@ -397,8 +434,7 @@ impl Online {
         let others = self.others.iter_mut().filter(|(number, _)| **number != me);
         others
             .filter_map(|(number, other)| {
-                let last = other.sightings.back()?;
-                if now - f64::from(last.time) > GONE_AFTER_MS {
+                if !other.has_car(now) {
                     return None;
                 }
                 let mut frame = frame(&between(&other.sightings, now - SHOWN_AGO_MS)?, own);
@@ -406,7 +442,12 @@ impl Online {
                     frame.follow(last);
                 }
                 other.shown = Some(frame);
-                Some(Rival { name: other.name.clone().unwrap_or_default(), rank: places[number], frame })
+                Some(Rival {
+                    number: *number,
+                    name: other.name.clone().unwrap_or_default(),
+                    rank: places[number],
+                    frame,
+                })
             })
             .collect()
     }
@@ -509,7 +550,11 @@ impl Guest {
         for event in self.client.events() {
             match event {
                 Event::Map(_) => self.client.loaded(),
-                Event::Start(start) => self.start = Some(start),
+                Event::Start(start) => {
+                    self.client.tell_zone("World|Europe|France".into());
+                    self.client.say("$0f0Hello$g from the guest".into());
+                    self.start = Some(start);
+                }
                 _ => {}
             }
         }

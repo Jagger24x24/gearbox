@@ -428,14 +428,18 @@ pub fn read_standings(body: &[u8]) -> Vec<Standing> {
     body.as_chunks::<5>().0.iter().map(|bytes| read(bytes)).collect()
 }
 
-/// Which club tag a player wears.
-pub fn club_tag(player: u8, tag: &str) -> Packet {
-    Packet { form: Form::ClubTag, body: [&[player], tag.as_bytes()].concat() }
+/// A text about a player, or from them: their club tag, their zone or what they say.
+pub fn text_of(form: Form, player: u8, text: &str) -> Packet {
+    Packet { form, body: [&[player], text.as_bytes()].concat() }
 }
 
-pub fn read_club_tag(body: &[u8]) -> Option<(u8, &str)> {
-    let (&player, tag) = body.split_first()?;
-    Some((player, std::str::from_utf8(tag).ok()?))
+pub fn read_text_of(body: &[u8]) -> Option<(u8, &str)> {
+    let (&player, text) = body.split_first()?;
+    Some((player, std::str::from_utf8(text).ok()?))
+}
+
+pub fn watching(is_watching: bool) -> Packet {
+    Packet { form: Form::Watching, body: vec![is_watching.into()] }
 }
 
 #[cfg(test)]
@@ -479,7 +483,7 @@ mod tests {
         let status = Status { player: 7, progress: Progress::Playing, phase: PHASE, map: 1, race: 2 };
         assert!(Status::plays(&status.packet().body, 2) && !Status::plays(&status.packet().body, 3));
         let times = [Standing { player: 7, best_ms: Some(20_174) }, Standing { player: 8, best_ms: None }];
-        assert_eq!(read_club_tag(&club_tag(7, "$f00TAG").body), Some((7, "$f00TAG")));
+        assert_eq!(read_text_of(&text_of(Form::ClubTag, 7, "$f00TAG").body), Some((7, "$f00TAG")));
         assert_eq!(read_standings(&standings(&times).body), times);
     }
 }

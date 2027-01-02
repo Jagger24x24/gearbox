@@ -30,6 +30,7 @@ use glam::{Mat4, Vec3};
 
 use crate::best::{self, Best};
 use crate::clips::Clips;
+use crate::clones::Clones;
 use crate::events::{self, Event, Notice};
 use crate::formatted;
 use crate::hotseat::{Hotseat, Phase};
@@ -96,6 +97,7 @@ struct Physics {
     music: Scene,
     intro: Vec<CameraFlight>,
     clips: Clips,
+    clones: Option<Clones>,
     podium: Option<(Site, Option<PilotData>)>,
 }
 
@@ -145,8 +147,10 @@ impl Loading {
                 let best = uid.and_then(|uid| Best::load(&run_name(&uid, forced_car), &session));
                 let opponent =
                     opponent.map(|replay| Best::from_replay(&replay, &install, &prepared)).transpose()?;
-                let runs = [&best, &opponent].into_iter().flatten();
-                let skins = other_skins(runs, &own_skin, &install, compressed)?;
+                let clones = Clones::read(&map, Frame::read(&session, Controls::default()));
+                let runs = [&best, &opponent].into_iter().flatten().filter_map(|run| run.skin.as_ref());
+                let wanted = runs.chain(clones.iter().flat_map(|clones| &clones.skins));
+                let skins = other_skins(wanted, &own_skin, &install, compressed)?;
                 let clips = Clips::read(&map, &packs, compressed);
                 let site = shows_podium.then(|| Site::find(&map)).flatten();
                 let podium = site.map(|site| {
@@ -158,7 +162,18 @@ impl Loading {
                     (site, driver)
                 });
                 let (music, intro) = (music(&map), map.intro);
-                Ok(Physics { session, forced_car, best, opponent, skins, music, intro, clips, podium })
+                Ok(Physics {
+                    session,
+                    forced_car,
+                    best,
+                    opponent,
+                    skins,
+                    music,
+                    intro,
+                    clips,
+                    clones,
+                    podium,
+                })
             }),
         }
     }
@@ -186,6 +201,7 @@ impl Loading {
             uid,
             intro,
             clips: physics.clips,
+            clones: physics.clones,
             forced_car: physics.forced_car,
             ..world
         })
@@ -199,13 +215,13 @@ fn run_name(uid: &str, forced_car: Option<Car>) -> String {
 
 /// The cars of runs in another skin than the player's.
 fn other_skins<'a>(
-    runs: impl Iterator<Item = &'a Best>,
+    wanted: impl Iterator<Item = &'a CarSource>,
     own: &CarSource,
     install: &Install,
     compressed: bool,
 ) -> Result<Vec<(CarSource, VisualWorld)>> {
     let mut skins: Vec<(CarSource, VisualWorld)> = Vec::new();
-    for skin in runs.filter_map(|run| run.skin.as_ref()) {
+    for skin in wanted {
         if skin != own && skins.iter().all(|(known, _)| known != skin) {
             let car = visual::load_car(install.open()?, Car::Sport, compressed, skin.read(install));
             skins.push((skin.clone(), car));
@@ -273,6 +289,10 @@ pub struct World {
     intro: Option<Flight>,
     /// What starts when the car gets somewhere.
     pub clips: Clips,
+    /// The cars to overtake, if the track has any.
+    pub clones: Option<Clones>,
+    /// The rank among the clones, as the rules write it on the car.
+    pub clone_rank: Option<String>,
     /// What the camera shows after a match.
     podium: Option<Podium>,
     renderer: Renderer,
@@ -295,6 +315,9 @@ pub struct World {
     pub records: Option<Records>,
     /// The others on that server.
     pub rivals: Vec<Rival>,
+    /// Whether the player only watches the others on a server, and whom, by the server's number.
+    is_spectating: bool,
+    watched: Option<u8>,
     /// The effects that scripts have yet to hear of, if they show the race.
     effects_to_tell: Option<Vec<(usize, &'static str)>>,
     /// Everybody from the first to the last, while the scripts show the best of them on the podium.
@@ -343,6 +366,10 @@ impl Driver {
         let camera = self.camera.another(&race.frame());
         Self::new(race, camera, self.particles.another())
     }
+}
+
+fn rival_bib(rival: &Rival) -> Bib {
+    Bib { trigram: Bib::trigram(&rival.name), number: format!("{:02}", rival.rank), ..Bib::default() }
 }
 
 impl World {
@@ -407,6 +434,8 @@ impl World {
             landmarks: race.landmarks().into(),
             intro: None,
             clips: Clips::default(),
+            clones: None,
+            clone_rank: None,
             podium: None,
             renderer,
             visual,
@@ -420,6 +449,8 @@ impl World {
             ranking: None,
             records: None,
             rivals: Vec::new(),
+            is_spectating: false,
+            watched: None,
             effects_to_tell: None,
             podium_order: None,
             is_repeatable: true,
@@ -741,17 +772,47 @@ impl World {
         held: &[(f32, Controls)],
         sound: &mut Sound,
     ) -> bool {
+        online.watch(self.is_spectating);
         let has_started = online.starts();
         if has_started {
             self.start_again();
         }
         self.ranking = Some(online.ranking());
-        online.drive(&mut self.drivers[self.current].race, held);
+        if !self.is_spectating {
+            online.drive(&mut self.drivers[self.current].race, held);
+        }
         self.is_repeatable = !online.is_corrected();
         let frame = self.drivers[self.current].race.frame();
         self.rivals = online.rivals(&frame);
         self.follow_race(held.iter().map(|(seconds, _)| seconds).sum(), sound);
         has_started
+    }
+
+    /// Watch somebody on a server in place of driving, or drive again.
+    pub fn spectate(&mut self, is_spectating: bool, watched: Option<u8>) {
+        if (self.is_spectating, self.watched) == (is_spectating, watched) {
+            return;
+        }
+        (self.is_spectating, self.watched) = (is_spectating, watched);
+        self.cut();
+    }
+
+    /// Show another place without flying there.
+    fn cut(&mut self) {
+        let frame = self.shown_car();
+        let driver = &mut self.drivers[self.current];
+        driver.particles.clear();
+        driver.trod_at = None;
+        driver.camera.cut(&frame);
+    }
+
+    fn watched_rival(&self) -> Option<&Rival> {
+        self.rivals.iter().find(|rival| self.is_spectating && Some(rival.number) == self.watched)
+    }
+
+    /// The car that the camera follows.
+    fn shown_car(&self) -> Frame {
+        self.watched_rival().map_or_else(|| self.driver().race.frame(), |rival| rival.frame)
     }
 
     /// Drive on, with what the car was told and for how long each.
@@ -790,8 +851,8 @@ impl World {
         if let Some(celebration) = &mut self.drivers[self.current].celebration {
             celebration.advance(seconds, sound);
         }
+        let frame = self.shown_car();
         let driver = &self.drivers[self.current];
-        let frame = driver.race.frame();
         if self.drivers.len() == 1 {
             let (respawns, track) = (driver.race.respawn_count(), driver.race.track());
             self.clips.follow(&frame, respawns, seconds, &driver.camera, track);
@@ -873,15 +934,21 @@ impl World {
 
     /// Move the camera, the particles and the sound along with the car.
     fn follow(&mut self, seconds: f32, sound: &mut Sound) {
+        /// No car gets this far between two pictures.
+        const JUMP: f32 = 20.0;
+        let frame = self.shown_car();
+        let last = self.drivers[self.current].trod_at;
+        if self.is_spectating && last.is_some_and(|last| last.distance(frame.position().into()) > JUMP) {
+            self.cut();
+        }
         let driver = &mut self.drivers[self.current];
-        let frame = driver.race.frame();
         if driver.particles.update(&frame, &self.visual.reactors(&frame), seconds) {
             sound.backfire();
         }
         self.renderer.flatten_plants(&frame, driver.trod_at);
         driver.trod_at = Some(frame.position().into());
         driver.camera.update(&frame, driver.race.track(), seconds);
-        if driver.race.status == Status::Lost {
+        if driver.race.status == Status::Lost && !self.is_spectating {
             if self.current == 0 {
                 sound.hush();
             }
@@ -924,10 +991,22 @@ impl World {
     /// The tags of the others on a server that are near enough to read.
     pub fn rival_tags(&self, aspect: f32) -> Vec<(&str, [f32; 2])> {
         const FURTHEST: f32 = 150.0;
-        let own = Vec3::from(self.driver().race.frame().position());
+        let own = Vec3::from(self.shown_car().position());
         let distance = |rival: &Rival| Vec3::from(rival.frame.position()).distance(own);
         let near = self.rivals.iter().filter(|rival| (CAR_LENGTH..FURTHEST).contains(&distance(rival)));
         near.filter_map(|rival| Some((rival.name.as_str(), self.tag_over(&rival.frame, aspect)?))).collect()
+    }
+
+    fn clone_cars(&self) -> Vec<(usize, Frame)> {
+        let race_ms = self.driver().race.shown_ms();
+        self.clones.iter().filter(|_| !self.is_in_intro()).flat_map(|clones| clones.cars(race_ms)).collect()
+    }
+
+    /// When the author of the track was closest to where the car is, for a track with clones.
+    pub fn author_ms(&self) -> Option<i32> {
+        let race = &self.driver().race;
+        let place = Vec3::from(race.frame().position());
+        Some(self.clones.as_ref()?.closest_ms(place, race.crossings().len()))
     }
 
     fn tag_over(&self, car: &Frame, aspect: f32) -> Option<[f32; 2]> {
@@ -956,25 +1035,33 @@ impl World {
 
     /// What is on the back of a driver's car: who they are and their rank, which is 0 without a time.
     fn bib(&self, driver: usize, settings: &Settings) -> Bib {
+        if let Some(rank) = &self.clone_rank {
+            return Bib { trigram: settings.trigram.clone(), number: rank.clone(), ..Bib::default() };
+        }
         if let Some(hotseat) = &self.hotseat {
             let player = &hotseat.players[hotseat.current];
             return Bib {
                 trigram: Bib::trigram(player.team.name),
                 number: format!("{:02}", player.rank + 1),
+                ..Bib::default()
             };
         }
         let trigram = if self.is_shared() { format!("P{}", driver + 1) } else { settings.trigram.clone() };
         if self.splitscreen.as_ref().is_some_and(|splitscreen| splitscreen.rounds.is_some()) {
-            return Bib { trigram, number: format!("{:02}", self.rank_on_track(driver)) };
+            return Bib { trigram, number: format!("{:02}", self.rank_on_track(driver)), ..Bib::default() };
         }
         if let Some(ranking) = &self.ranking {
             let own = ranking.iter().position(|rank| rank.is_me && rank.best_ms.is_some());
-            return Bib { trigram, number: format!("{:02}", own.map_or(0, |place| place + 1)) };
+            return Bib {
+                trigram,
+                number: format!("{:02}", own.map_or(0, |place| place + 1)),
+                ..Bib::default()
+            };
         }
         let best = |driver: &Driver| driver.race.best_ms();
         let rank = best(&self.drivers[driver])
             .map_or(0, |own| 1 + self.drivers.iter().filter_map(best).filter(|&other| other < own).count());
-        Bib { trigram, number: format!("{rank:02}") }
+        Bib { trigram, number: format!("{rank:02}"), ..Bib::default() }
     }
 
     /// Where the camera is, and how the world is shown with it.
@@ -997,20 +1084,23 @@ impl World {
         let mut list = DrawList::default();
         self.visual.visible(&mut list, &shot.view_proj(aspect), shot.eye, true, race_ms);
         self.visual.draw_carried(&mut list, &self.drivers[self.current].race.obstacles());
-        let car = self.drivers[self.current].race.frame();
+        let car = self.shown_car();
+        // Without anybody to watch, only the empty start is there.
+        let has_car = !self.is_spectating || self.watched_rival().is_some();
         let grounded = if car.race_ms <= 0 {
             1.0
         } else {
             car.wheels.iter().filter(|wheel| wheel.contact).count() as f32 / car.wheels.len() as f32
         };
         let is_seen_from_elsewhere = self.is_in_intro() || self.clips.shot().is_some();
-        if is_seen_from_elsewhere || !self.drivers[self.current].camera.hides_car() {
+        if has_car && (is_seen_from_elsewhere || !self.drivers[self.current].camera.hides_car()) {
             let place = body_transform(&car);
+            let bib = self.watched_rival().map_or_else(|| self.bib(self.current, settings), rival_bib);
             self.visual.draw_car(&mut list, &self.shadow, place, Some(&car), None, grounded);
             if is_seen_from_elsewhere || !self.drivers[self.current].camera.is_inside() {
                 self.visual.draw_driver(&mut list, place, &car);
             }
-            self.visual.draw_bib(&mut list, place, &car, &self.bib(self.current, settings), 1.0);
+            self.visual.draw_bib(&mut list, place, &car, &bib, 1.0);
         }
         for recorded in self.clips.cars() {
             let place = body_transform(&recorded);
@@ -1031,10 +1121,22 @@ impl World {
             let distance = Vec3::from(ghost.position()).distance(car_place);
             let look = GhostLook {
                 hue: run.hue,
-                bib: Bib { trigram: run.label.as_ref().map_or("PB".into(), trigram), number: String::new() },
+                bib: Bib { trigram: run.label.as_ref().map_or("PB".into(), trigram), ..Bib::default() },
                 opacity: GhostLook::opacity(distance),
             };
             car.draw_ghost(&mut list, &self.shadow, place, &ghost, &self.visual, &look);
+        }
+        for (number, clone) in self.clone_cars() {
+            let clones = self.clones.as_ref().expect("the clones above");
+            let place = body_transform(&clone);
+            let worn = clones.skin(number);
+            let skin = self.skins.iter().find(|(skin, car)| skin == worn && car.has_car(clone.model));
+            let car = skin.map_or(&self.visual, |(_, car)| car);
+            car.draw_car(&mut list, &self.shadow, place, Some(&clone), None, 0.0);
+            self.visual.draw_driver(&mut list, place, &clone);
+            if let Some((_, bib)) = clones.bibs.get(number) {
+                self.visual.draw_bib(&mut list, place, &clone, bib, 1.0);
+            }
         }
         let others = self.drivers.iter().enumerate().filter(|&(number, _)| number != self.current);
         for (number, other) in others {
@@ -1058,8 +1160,7 @@ impl World {
             let place = body_transform(&rival.frame);
             self.visual.draw_car(&mut list, &self.shadow, place, Some(&rival.frame), None, 0.0);
             self.visual.draw_driver(&mut list, place, &rival.frame);
-            let bib = Bib { trigram: Bib::trigram(&rival.name), number: format!("{:02}", rival.rank) };
-            self.visual.draw_bib(&mut list, place, &rival.frame, &bib, 1.0);
+            self.visual.draw_bib(&mut list, place, &rival.frame, &rival_bib(rival), 1.0);
         }
         let particles = &self.drivers[self.current].particles;
         particles.draw(&mut list, &self.visual, &car, shot.eye);
